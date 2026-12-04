@@ -26,7 +26,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -77,6 +76,7 @@ SIXTEEN_BASES = [
 CACHE = {}
 CACHE_LOCK = threading.Lock()
 CACHE_TTL = 10 * 60
+DRAW_LOCK = threading.Lock()
 
 
 # ---------------------------------------------------------------------------
@@ -131,6 +131,10 @@ def _proxy_config():
 
 PROXY = _proxy_config()
 SSL_CONTEXT = ssl.create_default_context()
+
+
+class BiliRateLimited(RuntimeError):
+    """B 站明确返回 412/429 或风控 code，立即停止重试。"""
 
 
 class BiliHttp:
@@ -190,9 +194,14 @@ class BiliHttp:
                 )
                 response = conn.getresponse()
                 body = response.read()
+                if response.status in (412, 429):
+                    self._drop(host)
+                    raise BiliRateLimited(f"B站接口风控 HTTP {response.status}")
                 if response.status != 200:
                     raise RuntimeError(f"B站接口 HTTP {response.status}")
                 return json.loads(body.decode("utf-8"))
+            except BiliRateLimited:
+                raise
             except Exception as exc:
                 last_error = exc
                 self._drop(host)
@@ -253,10 +262,17 @@ def app_api(path, params=None):
 def fetch_profile(uid):
     try:
         data = web_api("/x/web-interface/card", {"mid": uid})
-        if not isinstance(data, dict) or data.get("code") != 0:
+        if not isinstance(data, dict):
+            return None
+        code = data.get("code")
+        if code in (-412, -799, -352):
+            raise BiliRateLimited(f"B站接口风控 code {code}")
+        if code != 0:
             return None
         payload = data.get("data") or {}
         return payload if payload.get("card") else None
+    except BiliRateLimited:
+        raise
     except Exception:
         return None
 
@@ -295,6 +311,8 @@ def fetch_videos(uid, page_budget=5, time_budget=5.0):
             if not isinstance(last, dict) or not last.get("param"):
                 break
             aid = str(last["param"])
+    except BiliRateLimited:
+        raise
     except Exception:
         pass
 
@@ -501,13 +519,17 @@ def random_uid():
 # 抽一张卡
 # ---------------------------------------------------------------------------
 
-def draw_one(quick=False):
-    max_attempts = 12 if quick else 16
-    require_interesting_until = 7 if quick else 10
+def draw_one(quick=False, exclude=None):
+    max_attempts = 8 if quick else 10
+    require_interesting_until = 3 if quick else 5
     last_valid = None
+    exclude = exclude or set()
 
     for attempt in range(max_attempts):
         uid = random_uid()
+        if uid in exclude:
+            continue
+
         with CACHE_LOCK:
             cached = CACHE.get(uid)
         if cached and cached["expires"] > time.time():
@@ -522,12 +544,7 @@ def draw_one(quick=False):
         card_data = profile.get("card") or {}
         pre_posts = num(profile.get("archive_count"))
         pre_fans = num(profile.get("follower") or card_data.get("fans"))
-        is_16 = len(uid) >= 16
         interesting = pre_posts > 0 or pre_fans > 0
-
-        # 前面的尝试只接受“有内容”的账号，避免十连全是空白潜水员
-        if attempt < require_interesting_until and not interesting:
-            continue
 
         # 0 投稿账号没有可拉取的视频，直接跳过，避免无谓的接口等待
         if pre_posts <= 0:
@@ -544,9 +561,10 @@ def draw_one(quick=False):
         else:
             videos = fetch_videos(
                 uid,
-                page_budget=3 if quick else 5,
-                time_budget=2.5 if quick else 4.0,
+                page_budget=2 if quick else 4,
+                time_budget=1.5 if quick else 3.0,
             )
+
         card = build_card(uid, profile, videos)
         with CACHE_LOCK:
             CACHE[uid] = {"value": card, "expires": time.time() + CACHE_TTL}
@@ -556,10 +574,49 @@ def draw_one(quick=False):
             card.update({"cached": False, "attempts": attempt + 1})
             return card
 
+        # 空白号先留作保底；再试几次有内容的账号后接受它
+        if attempt >= require_interesting_until:
+            card.update({"cached": False, "attempts": attempt + 1})
+            return card
+
     if last_valid:
         last_valid.update({"cached": False, "attempts": max_attempts})
         return last_valid
     raise RuntimeError("连续多次没有抽到有效 UID，请再试一次")
+
+
+def draw_batch(count):
+    """顺序抽取，失败卡位补抽；绝不再并发打 B 站接口。"""
+    cards = []
+    used = set()
+    errors = []
+
+    # 十连允许补抽几轮，但不要无限重试把风控拖得更久
+    max_rounds = count + 4 if count > 1 else 2
+    for _ in range(max_rounds):
+        if len(cards) >= count:
+            break
+        try:
+            card = draw_one(quick=count > 1, exclude=used)
+            uid = str(card.get("uid") or "")
+            if uid in used:
+                continue
+            used.add(uid)
+            cards.append(card)
+            # 十连时给 B 站留一点呼吸空间，降低同 IP 连续请求触发风控的概率
+            if count > 1 and len(cards) < count:
+                time.sleep(0.15)
+        except BiliRateLimited as exc:
+            errors.append(str(exc))
+            break
+        except Exception as exc:
+            errors.append(str(exc) or "抽卡失败")
+            # 连续失败时早停，避免对着限流接口反复请求
+            if len(errors) >= 3 and not cards:
+                break
+            time.sleep(0.8 if count > 1 else 1.0)
+
+    return cards, errors
 
 
 # ---------------------------------------------------------------------------
@@ -643,21 +700,17 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 count = 1
             count = int(clamp(count, 1, 10))
-            quick = count > 1 or (query.get("quick") or [""])[0] == "1"
             started = time.time()
 
             try:
-                with ThreadPoolExecutor(max_workers=3) as executor:
-                    futures = [executor.submit(draw_one, quick) for _ in range(count)]
-                    cards = []
-                    errors = []
-                    for future in futures:
-                        try:
-                            cards.append(future.result())
-                        except Exception as exc:
-                            errors.append(str(exc))
+                # 全局串行：避免两个浏览器/两次点击同时并发打 B 站
+                with DRAW_LOCK:
+                    cards, errors = draw_batch(count)
+
                 if not cards:
-                    raise RuntimeError(errors[0] if errors else "抽卡失败，请稍后重试")
+                    detail = errors[0] if errors else "B站接口没有返回有效账号"
+                    raise RuntimeError(f"B站接口暂时不可用（可能被限流），请稍后再试：{detail}")
+
                 self.send_json(
                     200,
                     {
@@ -665,6 +718,8 @@ class Handler(BaseHTTPRequestHandler):
                         "cards": cards,
                         "elapsedMs": int((time.time() - started) * 1000),
                         "partial": len(cards) < count,
+                        "requested": count,
+                        "errors": errors[:3],
                         "source": "bilibili-public-api",
                     },
                 )

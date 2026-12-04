@@ -531,24 +531,38 @@ function finishOpening() {
   $('openingLabel').innerHTML = '找到了<span class="dots">.</span>';
 }
 
-function showReveal(cards) {
+function showReveal(cards, requestedCount = cards.length) {
   state.currentCards = cards;
   const best = bestRarity(cards);
   const info = RARITY[best];
+  const requested = Math.max(1, Number(requestedCount) || cards.length);
 
   $('revealKicker').textContent = `${best} · ${info.label}`;
   $('revealKicker').style.color = info.color;
-  $('revealTitle').textContent = cards.length === 1 ? '你抽到了' : `十连 · ${cards.length} 位`;
+  if (requested > 1) {
+    $('revealTitle').textContent =
+      cards.length === requested
+        ? `十连 · ${requested} 位`
+        : `十连 · ${cards.length} / ${requested} 位`;
+  } else {
+    $('revealTitle').textContent = '你抽到了';
+  }
 
   const stage = $('cardStage');
   if (cards.length === 1) {
     stage.className = 'card-stage single';
     stage.innerHTML = cardHTML(cards[0], { index: 0 });
-    $('revealTip').textContent = '点击卡片查看完整档案';
+    $('revealTip').textContent =
+      requested > 1
+        ? `十连只找到了 ${cards.length} 位，已保留这张卡`
+        : '点击卡片查看完整档案';
   } else {
     stage.className = 'card-stage ten-grid';
     stage.innerHTML = cards.map((card, index) => cardHTML(card, { compact: true, index })).join('');
-    $('revealTip').textContent = '点击任意一张卡，查看完整档案';
+    $('revealTip').textContent =
+      requested > cards.length
+        ? `十连只找到了 ${cards.length} 位，已保留已抽到的卡`
+        : '点击任意一张卡，查看完整档案';
   }
 
   setView('reveal');
@@ -602,7 +616,7 @@ async function draw(count = 1) {
     finishOpening();
     await wait(500);
 
-    showReveal(data.cards);
+    showReveal(data.cards, data.requested || count);
     try {
       recordDraws(data.cards);
     } catch (error) {
@@ -612,7 +626,8 @@ async function draw(count = 1) {
     sfxReveal(bestRarity(data.cards));
 
     if (data.partial) {
-      toast(`只找到了 ${data.cards.length} 位用户，先看看这些吧`);
+      const missing = Math.max(0, count - data.cards.length);
+      toast(`十连只成功 ${data.cards.length}/${count} 位（缺 ${missing} 位），已保留抽到的卡`);
     }
   } catch (error) {
     showIdle();
