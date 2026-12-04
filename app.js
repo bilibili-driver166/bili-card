@@ -63,6 +63,7 @@ const state = {
     xp: 0,
     points: 0,
     totalDraws: 0,
+    pity: 0,
   },
   filter: 'ALL',
   sound: true,
@@ -168,6 +169,11 @@ function renderPlayer() {
   $('playerXpFill').style.width = `${clamp((player.xp / need) * 100, 0, 100)}%`;
   $('playerXpText').textContent = `${player.xp} / ${need} XP`;
   $('playerPoints').textContent = `${fmtExact(player.points)} 点`;
+  if ($('playerPity')) {
+    const pity = Math.max(0, Math.min(99, Number(player.pity) || 0));
+    $('playerPity').textContent = `${pity} / 100`;
+    $('playerPity').classList.toggle('is-near', pity >= 90);
+  }
   $('playerLevelNote').textContent = player.level >= 2
     ? `已升 ${player.level - 1} 级 · 概率暂未变化`
     : '每张卡按稀有度给经验';
@@ -271,7 +277,7 @@ function cardHTML(card, options = {}) {
   const face = safeFace(card.face);
   const name = esc(card.name || `UID ${card.uid}`);
   const sign = card.sign ? esc(card.sign) : '这个人很神秘，什么都没写。';
-  const source = card.fromPool ? '保底池' : card.cached ? '缓存' : '';
+  const source = card.pity ? 'SSR保底' : card.fromPool ? '保底池' : card.cached ? '缓存' : '';
   const scores = card.scores || {};
   const metrics = [
     ['粉丝', fmt(card.fans)],
@@ -360,6 +366,7 @@ function loadState() {
         xp: Math.max(0, Number(raw.player.xp) || 0),
         points: Math.max(0, Number(raw.player.points) || 0),
         totalDraws: Math.max(0, Number(raw.player.totalDraws) || 0),
+        pity: Math.max(0, Math.min(99, Number(raw.player.pity) || 0)),
       };
     }
 
@@ -872,7 +879,7 @@ async function draw(count = 1) {
   try {
     let response;
     try {
-      response = await fetch(`${API_BASE}/api/draw?count=${count}`, { cache: 'no-store' });
+      response = await fetch(`${API_BASE}/api/draw?count=${count}&pity=${state.player.pity || 0}`, { cache: 'no-store' });
     } catch {
       throw new Error(
         API_BASE
@@ -905,6 +912,9 @@ async function draw(count = 1) {
     await wait(500);
 
     showReveal(data.cards, data.requested || count);
+    if (typeof data.pityAfter === 'number') {
+      state.player.pity = Math.max(0, Math.min(99, data.pityAfter));
+    }
     try {
       recordDraws(data.cards);
     } catch (error) {
@@ -916,6 +926,8 @@ async function draw(count = 1) {
     if (data.partial) {
       const missing = Math.max(0, count - data.cards.length);
       toast(`十连只成功 ${data.cards.length}/${count} 位（缺 ${missing} 位），已保留抽到的卡`);
+    } else if (data.pityCount) {
+      toast('SSR 保底触发：这一抽至少是 SSR');
     } else if (data.poolCount || data.cachedCount) {
       const bits = [];
       if (data.cachedCount) bits.push(`${data.cachedCount} 张来自缓存`);
@@ -947,6 +959,7 @@ function openDetail(card) {
     card.vip ? (card.vipLabel || '大会员') : '',
     card.official || '',
     card.nameplate ? `铭牌：${card.nameplate}` : '',
+    card.pity ? 'SSR 保底' : '',
     card.fromPool ? '来自保底池' : (card.cached ? '来自缓存' : ''),
   ].filter(Boolean);
 

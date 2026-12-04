@@ -219,6 +219,60 @@ def pick_fallback(count, used):
     return picked
 
 
+PITY_LIMIT = 100
+PITY_RARITIES = ("SSR", "UR")
+
+
+def pick_pity_card(used):
+    """从缓存/池子里取一张 SSR 或 UR，作为 100 抽保底。"""
+    pool = []
+    with CACHE_LOCK:
+        for item in CACHE.values():
+            card = item.get("value")
+            if isinstance(card, dict):
+                pool.append(card)
+    with POOL_LOCK:
+        pool.extend(POOL)
+
+    candidates = [
+        card for card in pool
+        if isinstance(card, dict) and card.get("rarity") in PITY_RARITIES
+    ]
+    random.shuffle(candidates)
+    for card in candidates:
+        uid = str(card.get("uid") or "")
+        if not uid or uid in used:
+            continue
+        copy = dict(card)
+        copy["cached"] = False
+        copy["fromPool"] = True
+        copy["pity"] = True
+        copy["pulledAt"] = int(time.time() * 1000)
+        return copy
+    return None
+
+
+def apply_pity(cards, pity):
+    """按顺序结算保底：pity 是抽卡前“距离上次 SSR+”的计数。"""
+    since = int(clamp(pity, 0, PITY_LIMIT - 1))
+    used = {str(card.get("uid") or "") for card in cards if card.get("uid")}
+
+    for index, card in enumerate(cards):
+        if since >= PITY_LIMIT - 1:
+            high = pick_pity_card(used)
+            if high:
+                used.add(str(high["uid"]))
+                cards[index] = high
+                card = high
+
+        if card.get("rarity") in PITY_RARITIES:
+            since = 0
+        else:
+            since += 1
+
+    return cards, since
+
+
 # ---------------------------------------------------------------------------
 # B 站 HTTP 客户端
 # ---------------------------------------------------------------------------
@@ -829,12 +883,18 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 count = 1
             count = int(clamp(count, 1, 10))
+            try:
+                pity = int((query.get("pity") or ["0"])[0])
+            except ValueError:
+                pity = 0
+            pity = int(clamp(pity, 0, PITY_LIMIT - 1))
             started = time.time()
 
             try:
                 # 全局串行：避免两个浏览器/两次点击同时并发打 B 站
                 with DRAW_LOCK:
                     cards, errors = draw_batch(count)
+                    cards, pity_after = apply_pity(cards, pity)
 
                 if not cards:
                     detail = errors[0] if errors else "B站接口没有返回有效账号"
@@ -850,6 +910,8 @@ class Handler(BaseHTTPRequestHandler):
                         "requested": count,
                         "cachedCount": sum(1 for c in cards if c.get("cached")),
                         "poolCount": sum(1 for c in cards if c.get("fromPool")),
+                        "pityAfter": pity_after,
+                        "pityCount": sum(1 for c in cards if c.get("pity")),
                         "errors": errors[:3],
                         "source": "bilibili-public-api+cache+pool",
                     },

@@ -1808,3 +1808,21 @@ a { color: inherit; }
   animation: none;
   transition: none;
 }
+
+.pity-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: 10px;
+}
+.pity-row b {
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+}
+.pity-row b.is-near { color: var(--pink); }
