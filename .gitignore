@@ -1,5 +1,8 @@
 __pycache__/
 *.pyc
 server-run.log
+server-dev.log
+pool-build.log
 shot-*.png
+card-cache.json
 .venv/

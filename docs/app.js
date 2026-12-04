@@ -58,6 +58,12 @@ const state = {
     best: 'N',
     achievements: [],
   },
+  player: {
+    level: 1,
+    xp: 0,
+    points: 0,
+    totalDraws: 0,
+  },
   filter: 'ALL',
   sound: true,
   currentCards: [],
@@ -121,6 +127,49 @@ function initialOf(card) {
 
 function rarityOf(card) {
   return RARITY[card.rarity] ? card.rarity : 'N';
+}
+
+const POINTS_BY_RARITY = { N: 1, R: 2, SR: 3, SSR: 4, UR: 5 };
+
+function playerNeed(level) {
+  return 20 + (Math.max(1, Number(level) || 1) - 1) * 10;
+}
+
+function addPlayerProgress(cards) {
+  const player = state.player;
+  let gained = 0;
+  for (const card of cards) {
+    gained += POINTS_BY_RARITY[rarityOf(card)] || 1;
+  }
+
+  player.points = (Number(player.points) || 0) + gained;
+  player.totalDraws = (Number(player.totalDraws) || 0) + cards.length;
+  player.xp = (Number(player.xp) || 0) + gained;
+
+  let levelUps = 0;
+  while (player.xp >= playerNeed(player.level) && levelUps < 100) {
+    player.xp -= playerNeed(player.level);
+    player.level += 1;
+    levelUps += 1;
+  }
+
+  return { gained, levelUps };
+}
+
+function renderPlayer() {
+  const player = state.player;
+  const need = playerNeed(player.level);
+  const levelEl = $('playerLevel');
+  if (!levelEl) return;
+  levelEl.textContent = String(player.level);
+  const mobileLevel = $('playerLevelMobile');
+  if (mobileLevel) mobileLevel.textContent = String(player.level);
+  $('playerXpFill').style.width = `${clamp((player.xp / need) * 100, 0, 100)}%`;
+  $('playerXpText').textContent = `${player.xp} / ${need} XP`;
+  $('playerPoints').textContent = `${fmtExact(player.points)} 点`;
+  $('playerLevelNote').textContent = player.level >= 2
+    ? `已升 ${player.level - 1} 级 · 概率暂未变化`
+    : '每张卡按稀有度给经验';
 }
 
 function bestRarity(cards) {
@@ -221,6 +270,7 @@ function cardHTML(card, options = {}) {
   const face = safeFace(card.face);
   const name = esc(card.name || `UID ${card.uid}`);
   const sign = card.sign ? esc(card.sign) : '这个人很神秘，什么都没写。';
+  const source = card.fromPool ? '保底池' : card.cached ? '缓存' : '';
   const scores = card.scores || {};
   const metrics = [
     ['粉丝', fmt(card.fans)],
@@ -255,6 +305,7 @@ function cardHTML(card, options = {}) {
       </div>
       <div class="card-footer">
         <span>UID ${esc(card.uid)}</span>
+        ${source ? `<span class="card-source">${source}</span>` : ''}
         <b>战力 ${Number(card.power) || 0}</b>
       </div>
     </div>
@@ -300,6 +351,16 @@ function loadState() {
         achievements: Array.isArray(raw.stats.achievements) ? raw.stats.achievements : [],
       };
     }
+    if (raw.player && typeof raw.player === 'object') {
+      state.player = {
+        ...state.player,
+        ...raw.player,
+        level: Math.max(1, Number(raw.player.level) || 1),
+        xp: Math.max(0, Number(raw.player.xp) || 0),
+        points: Math.max(0, Number(raw.player.points) || 0),
+        totalDraws: Math.max(0, Number(raw.player.totalDraws) || 0),
+      };
+    }
 
     // 旧存档里的稀有度可能来自 UID 位数保底，载入时按当前卡面重算
     const counts = { N: 0, R: 0, SR: 0, SSR: 0, UR: 0 };
@@ -320,6 +381,7 @@ function saveState() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       collection: state.collection,
       stats: state.stats,
+      player: state.player,
       sound: state.sound,
     }));
   } catch {
@@ -358,6 +420,7 @@ function updateStatsUI() {
   $('collectionSub').textContent = collection.length
     ? `每一次相遇，都值得被记住。最高稀有度：${best || '—'}`
     : '每一次相遇，都值得被记住。';
+  renderPlayer();
 }
 
 function renderRecent() {
@@ -477,15 +540,17 @@ function recordDraws(cards) {
   }
 
   state.stats.best = bestRarity(state.collection);
+  const progress = addPlayerProgress(cards);
   const newly = checkAchievements();
   saveState();
   updateStatsUI();
   renderRecent();
 
-  if (newly.length) {
-    setTimeout(() => {
-      toast(`成就解锁：${newly.map((item) => item.name).join(' / ')}`);
-    }, 1100);
+  const messages = [];
+  if (newly.length) messages.push(`成就解锁：${newly.map((item) => item.name).join(' / ')}`);
+  if (progress.levelUps) messages.push(`玩家等级提升至 Lv.${state.player.level}（+${progress.gained} 点）`);
+  if (messages.length) {
+    setTimeout(() => toast(messages.join(' · ')), 1100);
   }
 }
 
@@ -628,6 +693,11 @@ async function draw(count = 1) {
     if (data.partial) {
       const missing = Math.max(0, count - data.cards.length);
       toast(`十连只成功 ${data.cards.length}/${count} 位（缺 ${missing} 位），已保留抽到的卡`);
+    } else if (data.poolCount || data.cachedCount) {
+      const bits = [];
+      if (data.cachedCount) bits.push(`${data.cachedCount} 张来自缓存`);
+      if (data.poolCount) bits.push(`${data.poolCount} 张来自保底池`);
+      setTimeout(() => toast(`本次 ${bits.join('，')}；数据可能不是刚更新的`), 1300);
     }
   } catch (error) {
     showIdle();
@@ -654,6 +724,7 @@ function openDetail(card) {
     card.vip ? (card.vipLabel || '大会员') : '',
     card.official || '',
     card.nameplate ? `铭牌：${card.nameplate}` : '',
+    card.fromPool ? '来自保底池' : (card.cached ? '来自缓存' : ''),
   ].filter(Boolean);
 
   const statBars = STAT_KEYS.map((key) => {

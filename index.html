@@ -33,6 +33,7 @@
     </nav>
 
     <div class="top-actions">
+      <div class="player-chip" title="玩家等级"><span class="player-chip-dot"></span>Lv.<b id="playerLevelMobile">1</b></div>
       <button type="button" class="icon-btn" id="soundBtn" aria-label="切换音效" title="音效">♪</button>
       <button type="button" class="top-link" data-open="collection">我的图鉴</button>
     </div>
@@ -50,6 +51,19 @@
         </div>
         <div class="stat-line"><span></span><i id="statLineFill"></i></div>
         <p class="stat-foot" id="statFoot">下一张卡，会是谁？</p>
+
+        <div class="player-block">
+          <div class="player-head">
+            <span>PLAYER LEVEL</span>
+            <b>Lv.<em id="playerLevel">1</em></b>
+          </div>
+          <div class="player-bar"><i id="playerXpFill"></i></div>
+          <div class="player-meta">
+            <span id="playerXpText">0 / 20 XP</span>
+            <span id="playerPoints">0 点</span>
+          </div>
+          <p class="player-note" id="playerLevelNote">每张卡按稀有度给经验</p>
+        </div>
       </div>
 
       <div class="rail-card quote-card">
@@ -142,7 +156,7 @@
 
       <div class="rail-card tip-card">
         <p class="eyebrow">HOW IT WORKS</p>
-        <p>随机生成 1–16 位 UID，查到了就读取公开资料。粉丝、投稿、关注、获赞、总播放、最高播放，六维越强，战力越高。</p>
+        <p>随机生成 1–16 位 UID，查到了就读取公开资料。粉丝、投稿、关注、获赞、总播放、最高播放，六维越强，战力越高。接口被限流时用本地缓存/保底池补位。</p>
         <span class="tip-tag">公开数据 · 无登录</span>
       </div>
     </aside>

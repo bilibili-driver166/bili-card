@@ -78,6 +78,15 @@ CACHE_LOCK = threading.Lock()
 CACHE_TTL = 10 * 60
 DRAW_LOCK = threading.Lock()
 
+# L1 卡片缓存：成功抓到的卡会落盘，服务重启后仍能兜底
+CACHE_FILE = BASE_DIR / "card-cache.json"
+CACHE_DIRTY = 0
+
+# L2 预生成保底池：pool.json 由 update_pool.py 维护
+POOL_FILE = BASE_DIR / "pool.json"
+POOL = []
+POOL_LOCK = threading.Lock()
+
 
 # ---------------------------------------------------------------------------
 # 基础工具
@@ -97,6 +106,116 @@ def clamp(value, low, high):
 
 def md5(text):
     return hashlib.md5(text.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# 本地缓存 / 预生成保底池
+# ---------------------------------------------------------------------------
+
+def load_pool_file():
+    """加载 pool.json；坏文件/不存在时返回空列表，不影响服务启动。"""
+    global POOL
+    try:
+        with open(POOL_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        cards = data.get("cards") if isinstance(data, dict) else None
+        if isinstance(cards, list):
+            POOL = [
+                c for c in cards
+                if isinstance(c, dict) and str(c.get("uid") or "").isdigit()
+            ]
+    except Exception:
+        POOL = []
+    print(f"[pool] loaded {len(POOL)} cards", flush=True)
+
+
+def load_cache_file():
+    """加载 L1 缓存；过期也保留，作为限流时的兜底。"""
+    try:
+        with open(CACHE_FILE, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        cards = data.get("cards") if isinstance(data, dict) else None
+        if not isinstance(cards, list):
+            return
+        now = time.time()
+        with CACHE_LOCK:
+            for card in cards:
+                if not isinstance(card, dict):
+                    continue
+                uid = str(card.get("uid") or "")
+                if not uid.isdigit():
+                    continue
+                CACHE[uid] = {"value": card, "expires": now + CACHE_TTL}
+    except Exception:
+        pass
+
+
+def save_cache(force=False):
+    """把内存缓存写到 card-cache.json，最多保留 800 张。"""
+    global CACHE_DIRTY
+    with CACHE_LOCK:
+        if not force and CACHE_DIRTY < 8:
+            return
+        cards = [dict(item["value"]) for item in CACHE.values()]
+        CACHE_DIRTY = 0
+    cards.sort(key=lambda c: int(c.get("pulledAt") or 0), reverse=True)
+    payload = {
+        "version": 1,
+        "updatedAt": int(time.time() * 1000),
+        "count": len(cards[:800]),
+        "cards": cards[:800],
+    }
+    try:
+        tmp = CACHE_FILE.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, CACHE_FILE)
+    except Exception:
+        # 缓存写失败不影响抽卡
+        pass
+
+
+def cache_put(card):
+    global CACHE_DIRTY
+    uid = str(card.get("uid") or "")
+    if not uid:
+        return
+    with CACHE_LOCK:
+        CACHE[uid] = {"value": dict(card), "expires": time.time() + CACHE_TTL}
+        CACHE_DIRTY += 1
+    save_cache()
+
+
+def pick_fallback(count, used):
+    """先从 L1 缓存，再从 L2 池子补卡；返回副本并标记 cached/fromPool。"""
+    if count <= 0:
+        return []
+
+    pool = []
+    with CACHE_LOCK:
+        for item in CACHE.values():
+            card = item.get("value")
+            if isinstance(card, dict):
+                pool.append(card)
+    with POOL_LOCK:
+        pool.extend(POOL)
+
+    random.shuffle(pool)
+    picked = []
+    seen = set(used)
+    for card in pool:
+        uid = str(card.get("uid") or "")
+        if not uid or uid in seen:
+            continue
+        seen.add(uid)
+        copy = dict(card)
+        copy["cached"] = True
+        copy["fromPool"] = True
+        copy["pulledAt"] = int(time.time() * 1000)
+        picked.append(copy)
+        if len(picked) >= count:
+            break
+    return picked
 
 
 # ---------------------------------------------------------------------------
@@ -566,8 +685,7 @@ def draw_one(quick=False, exclude=None):
             )
 
         card = build_card(uid, profile, videos)
-        with CACHE_LOCK:
-            CACHE[uid] = {"value": card, "expires": time.time() + CACHE_TTL}
+        cache_put(card)
         last_valid = card
 
         if interesting:
@@ -615,6 +733,16 @@ def draw_batch(count):
             if len(errors) >= 3 and not cards:
                 break
             time.sleep(0.8 if count > 1 else 1.0)
+
+    # 网络/风控失败时，用本地缓存 + 预生成保底池补齐；不让十连退化成单抽
+    if len(cards) < count:
+        fallback = pick_fallback(count - len(cards), used)
+        for card in fallback:
+            uid = str(card.get("uid") or "")
+            if not uid or uid in used:
+                continue
+            used.add(uid)
+            cards.append(card)
 
     return cards, errors
 
@@ -719,8 +847,10 @@ class Handler(BaseHTTPRequestHandler):
                         "elapsedMs": int((time.time() - started) * 1000),
                         "partial": len(cards) < count,
                         "requested": count,
+                        "cachedCount": sum(1 for c in cards if c.get("cached")),
+                        "poolCount": sum(1 for c in cards if c.get("fromPool")),
                         "errors": errors[:3],
-                        "source": "bilibili-public-api",
+                        "source": "bilibili-public-api+cache+pool",
                     },
                 )
             except Exception as exc:
@@ -777,12 +907,15 @@ def main():
     print(f"  B站用户抽卡机  http://{HOST}:{PORT}")
     print("  数据来自 B 站公开接口，仅供学习与娱乐。")
     print()
+    load_pool_file()
+    load_cache_file()
     server = Server((HOST, PORT), Handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n  再见。")
     finally:
+        save_cache(force=True)
         server.server_close()
 
 
