@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: bili-card-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: ALLOW_ORIGIN
+        value: https://bilibili-driver166.github.io
+      - key: PYTHON_VERSION
+        value: 3.11.9

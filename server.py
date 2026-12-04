@@ -1,0 +1,735 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+B 站用户抽卡机 · 本地服务
+============================================================
+- 托管 index.html / styles.css / app.js
+- 代理 B 站公开接口（浏览器直连会被 CORS 拦截）
+- 把公开数据整理成一张卡（六维、战力、稀有度）
+
+只读取公开数据，不使用任何登录 Cookie。
+运行：python server.py
+"""
+
+import hashlib
+import http.client
+import json
+import math
+import mimetypes
+import os
+import random
+import re
+import secrets
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+PORT = int(os.environ.get("PORT", "4173"))
+HOST = os.environ.get("HOST", "127.0.0.1")
+ALLOW_ORIGIN = os.environ.get("ALLOW_ORIGIN", "*")
+
+APPKEY = os.environ.get("BILI_APPKEY", "1d8b6e7d45233436")
+APPSECRET = os.environ.get("BILI_APPSECRET", "560c52ccd288fed045859ed18bffd973")
+
+UA_WEB = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+UA_APP = (
+    "Mozilla/5.0 BiliDroid/8.13.0 (bbcallen@gmail.com) os/android "
+    "model/phone mobi_app/android build/8130300 channel/master "
+    "innerVer/8130300 osVer/13 network/2"
+)
+
+RARITY_ORDER = {"N": 0, "R": 1, "SR": 2, "SSR": 3, "UR": 4}
+
+CAPS = {
+    "fans": 20_000_000,
+    "posts": 1_000,
+    "following": 5_000,
+    "likes": 150_000_000,
+    "views": 12_000_000_000,
+    "max": 60_000_000,
+}
+
+WEIGHTS = {
+    "fans": 0.28,
+    "posts": 0.10,
+    "following": 0.05,
+    "likes": 0.24,
+    "views": 0.22,
+    "max": 0.11,
+}
+
+# 16 位 UID 的号段。当前号段 + 一个已知有内容的旧号段。
+SIXTEEN_BASES = [
+    (3745026337147319, 1000, 85),
+    (3546621134506684, 20, 15),
+]
+
+CACHE = {}
+CACHE_LOCK = threading.Lock()
+CACHE_TTL = 10 * 60
+
+
+# ---------------------------------------------------------------------------
+# 基础工具
+# ---------------------------------------------------------------------------
+
+def num(value):
+    try:
+        n = float(value)
+        return int(n) if n > 0 and math.isfinite(n) else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def clamp(value, low, high):
+    return max(low, min(high, value))
+
+
+def md5(text):
+    return hashlib.md5(text.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# B 站 HTTP 客户端
+# ---------------------------------------------------------------------------
+# 本机代理对 B 站是通的，但每次新建 TLS 连接都要 ~4.7s；复用 keep-alive
+# 连接后单次请求约 0.07s。这里按“线程 + 目标域名”维护长连接。
+# ---------------------------------------------------------------------------
+
+def _proxy_config():
+    raw = (
+        os.environ.get("HTTPS_PROXY")
+        or os.environ.get("https_proxy")
+        or os.environ.get("HTTP_PROXY")
+        or os.environ.get("http_proxy")
+        or urllib.request.getproxies().get("https")
+        or urllib.request.getproxies().get("http")
+        or ""
+    )
+    if not raw:
+        return None
+    parsed = urllib.parse.urlparse(raw if "://" in raw else "http://" + raw)
+    if not parsed.hostname:
+        return None
+    headers = {}
+    if parsed.username:
+        import base64
+        token = f"{parsed.username}:{parsed.password or ''}".encode("utf-8")
+        headers["Proxy-Authorization"] = "Basic " + base64.b64encode(token).decode("ascii")
+    return parsed.hostname, parsed.port or 8080, headers
+
+
+PROXY = _proxy_config()
+SSL_CONTEXT = ssl.create_default_context()
+
+
+class BiliHttp:
+    def __init__(self):
+        self.local = threading.local()
+
+    def _connections(self):
+        if not hasattr(self.local, "connections"):
+            self.local.connections = {}
+        return self.local.connections
+
+    def _new_connection(self, host):
+        if PROXY:
+            proxy_host, proxy_port, proxy_headers = PROXY
+            conn = http.client.HTTPSConnection(
+                proxy_host,
+                proxy_port,
+                timeout=12,
+                context=SSL_CONTEXT,
+            )
+            conn.set_tunnel(host, 443, headers=proxy_headers)
+            return conn
+        return http.client.HTTPSConnection(host, 443, timeout=12, context=SSL_CONTEXT)
+
+    def _get_connection(self, host):
+        connections = self._connections()
+        conn = connections.get(host)
+        if conn is None:
+            conn = self._new_connection(host)
+            connections[host] = conn
+        return conn
+
+    def _drop(self, host):
+        connections = self._connections()
+        conn = connections.pop(host, None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def get_json(self, host, path, headers):
+        last_error = None
+        for attempt in range(2):
+            conn = self._get_connection(host)
+            try:
+                conn.request(
+                    "GET",
+                    path,
+                    headers={
+                        "Host": host,
+                        "Accept": "application/json, text/plain, */*",
+                        "Accept-Encoding": "identity",
+                        "Connection": "keep-alive",
+                        **headers,
+                    },
+                )
+                response = conn.getresponse()
+                body = response.read()
+                if response.status != 200:
+                    raise RuntimeError(f"B站接口 HTTP {response.status}")
+                return json.loads(body.decode("utf-8"))
+            except Exception as exc:
+                last_error = exc
+                self._drop(host)
+                # 连接可能被代理/服务端回收，换一条新连接重试一次
+        raise last_error if last_error else RuntimeError("B站接口请求失败")
+
+
+BILI_HTTP = BiliHttp()
+
+
+def request_json(host, path, headers):
+    return BILI_HTTP.get_json(host, path, headers)
+
+
+def web_api(path, params=None):
+    params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
+    query = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
+    path = path + ("?" + query if query else "")
+    return request_json(
+        "api.bilibili.com",
+        path,
+        {
+            "User-Agent": UA_WEB,
+            "Referer": "https://www.bilibili.com/",
+            "Origin": "https://www.bilibili.com",
+        },
+    )
+
+
+def app_api(path, params=None):
+    params = dict(params or {})
+    params.update(
+        {
+            "appkey": APPKEY,
+            "build": "8130300",
+            "mobi_app": "android",
+            "platform": "android",
+            "ts": str(int(time.time())),
+        }
+    )
+    query = "&".join(
+        f"{key}={urllib.parse.quote(str(params[key]), safe='')}"
+        for key in sorted(params)
+    )
+    sign = md5(query + APPSECRET)
+    path = f"{path}?{query}&sign={sign}"
+    return request_json(
+        "app.biliapi.com",
+        path,
+        {"User-Agent": UA_APP, "Referer": "https://www.bilibili.com/"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 抓取
+# ---------------------------------------------------------------------------
+
+def fetch_profile(uid):
+    try:
+        data = web_api("/x/web-interface/card", {"mid": uid})
+        if not isinstance(data, dict) or data.get("code") != 0:
+            return None
+        payload = data.get("data") or {}
+        return payload if payload.get("card") else None
+    except Exception:
+        return None
+
+
+def fetch_videos(uid, page_budget=5, time_budget=5.0):
+    started = time.time()
+    aid = ""
+    count = 0
+    has_next = False
+    exact = False
+    items = []
+    pages = 0
+
+    try:
+        while pages < page_budget:
+            params = {"vmid": uid, "order": "click", "ps": "20"}
+            if aid:
+                params["aid"] = aid
+            data = app_api("/x/v2/space/archive/cursor", params)
+            if not isinstance(data, dict) or data.get("code") != 0:
+                break
+            payload = data.get("data") or {}
+            count = num(payload.get("count"))
+            batch = payload.get("item") if isinstance(payload.get("item"), list) else []
+            items.extend(batch)
+            pages += 1
+            has_next = bool(payload.get("has_next"))
+
+            if not has_next or len(items) >= count or not batch:
+                exact = True
+                break
+            if time.time() - started > time_budget:
+                break
+
+            last = batch[-1]
+            if not isinstance(last, dict) or not last.get("param"):
+                break
+            aid = str(last["param"])
+    except Exception:
+        pass
+
+    seen = set()
+    unique = []
+    for item in items:
+        key = str(item.get("param") or item.get("bvid") or item.get("title") or "")
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    items = unique
+
+    plays = [num(item.get("play")) for item in items]
+    total = sum(plays)
+    maximum = max(plays) if plays else 0
+
+    if not exact and count > len(items) and items:
+        tail = plays[-20:]
+        avg_tail = sum(tail) / max(1, len(tail))
+        # 按播放排序时，越往后越低；用 0.55 的折减系数估剩余部分
+        total = round(total + (count - len(items)) * avg_tail * 0.55)
+    total = max(total, maximum)
+
+    def clean(item):
+        cover = str(item.get("cover") or item.get("pic") or "")
+        if cover.startswith("http:"):
+            cover = "https:" + cover[5:]
+        return {
+            "title": item.get("title") or "",
+            "bvid": item.get("bvid") or "",
+            "aid": str(item.get("param") or ""),
+            "play": num(item.get("play")),
+            "cover": cover,
+            "duration": num(item.get("duration")),
+            "publishText": item.get("publish_time_text") or "",
+            "tname": item.get("tname") or "",
+        }
+
+    return {
+        "count": count or len(items),
+        "fetched": len(items),
+        "exact": exact,
+        "pages": pages,
+        "totalViews": total,
+        "maxViews": maximum,
+        "topVideo": clean(items[0]) if items else None,
+        "topVideos": [clean(item) for item in items[:3]],
+        "error": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 评分与稀有度
+# ---------------------------------------------------------------------------
+
+def log_score(value, cap):
+    if not value or value <= 0:
+        return 0.0
+    return clamp((math.log10(1 + value) / math.log10(1 + cap)) * 100, 0, 100)
+
+
+def rarity_from_power(power):
+    if power >= 88:
+        return "UR"
+    if power >= 74:
+        return "SSR"
+    if power >= 55:
+        return "SR"
+    if power >= 34:
+        return "R"
+    return "N"
+
+
+def make_serial(uid):
+    return str(int(md5(str(uid))[:6], 16) % 1_000_000).zfill(6)
+
+
+def build_card(uid, profile, videos):
+    card = profile.get("card") or {}
+    data = profile or {}
+
+    fans = num(data.get("follower") or card.get("fans"))
+    following = num(card.get("attention") or data.get("following"))
+    likes = num(data.get("like_num"))
+    posts = num(data.get("archive_count") or (videos or {}).get("count"))
+    level_info = card.get("level_info") or {}
+    level = num(level_info.get("current_level"))
+    uid_text = str(uid)
+    uid_len = len(uid_text)
+    is_16 = uid_len >= 16
+
+    stats = {
+        "fans": fans,
+        "posts": posts,
+        "following": following,
+        "likes": likes,
+        "views": num((videos or {}).get("totalViews")),
+        "max": num((videos or {}).get("maxViews")),
+    }
+    scores = {key: log_score(value, CAPS[key]) for key, value in stats.items()}
+
+    weighted = sum(scores[key] * WEIGHTS[key] for key in WEIGHTS)
+    level_bonus = min(8, level * 1.1)
+    power = clamp(weighted + level_bonus, 0, 100)
+
+    rarity = rarity_from_power(power)
+
+    face = str(card.get("face") or "")
+    if face.startswith("http:"):
+        face = "https:" + face[5:]
+
+    return {
+        "uid": uid_text,
+        "uidLen": uid_len,
+        "is16": is_16,
+        "scoringVersion": 2,
+        "name": str(card.get("name") or f"UID {uid_text}"),
+        "face": face,
+        "sign": str(card.get("sign") or ""),
+        "sex": str(card.get("sex") or ""),
+        "level": level,
+        "fans": stats["fans"],
+        "following": stats["following"],
+        "likes": stats["likes"],
+        "posts": stats["posts"],
+        "views": stats["views"],
+        "maxViews": stats["max"],
+        "viewsEstimated": bool(videos and not videos.get("exact") and videos.get("fetched", 0) > 0),
+        "fetchedVideos": (videos or {}).get("fetched", 0),
+        "videoCount": (videos or {}).get("count", posts),
+        "topVideo": (videos or {}).get("topVideo"),
+        "topVideos": (videos or {}).get("topVideos", []),
+        "scores": {key: round(value, 1) for key, value in scores.items()},
+        "power": round(power, 1),
+        "rarity": rarity,
+        "rarityIndex": RARITY_ORDER[rarity],
+        "serial": make_serial(uid_text),
+        "vip": bool((card.get("vip") or {}).get("vipStatus") == 1),
+        "vipLabel": ((card.get("vip") or {}).get("label") or {}).get("text") or "",
+        "official": (
+            (card.get("official_verify") or {}).get("desc")
+            if (card.get("official_verify") or {}).get("type", 0) > 0
+            else ""
+        ),
+        "nameplate": (card.get("nameplate") or {}).get("name") or "",
+        "pulledAt": int(time.time() * 1000),
+    }
+
+
+# ---------------------------------------------------------------------------
+# 随机 UID
+# ---------------------------------------------------------------------------
+
+def rand_below(n):
+    return secrets.randbelow(n)
+
+
+def random_sixteen_uid():
+    total = sum(weight for _, _, weight in SIXTEEN_BASES)
+    roll = random.random() * total
+    chosen = SIXTEEN_BASES[0]
+    for base, span, weight in SIXTEEN_BASES:
+        roll -= weight
+        if roll <= 0:
+            chosen = (base, span, weight)
+            break
+    base, span, _ = chosen
+    return str(base + rand_below(span))
+
+
+def random_uid():
+    roll = random.random()
+
+    # 5%：16 位新号段（2022 年后）
+    if roll >= 0.95:
+        return random_sixteen_uid()
+
+    # 3%：1–5 位远古号
+    if roll < 0.03:
+        return str(rand_below(99_999) + 1)
+
+    # 10%：6 位（老用户密度高）
+    if roll < 0.13:
+        return str(rand_below(900_000) + 100_000)
+
+    # 15%：7 位
+    if roll < 0.28:
+        return str(rand_below(9_000_000) + 1_000_000)
+
+    # 20%：8 位
+    if roll < 0.48:
+        return str(rand_below(90_000_000) + 10_000_000)
+
+    # 27%：9 位
+    if roll < 0.75:
+        return str(rand_below(900_000_000) + 100_000_000)
+
+    # 20%：10 位（老号段上限约 13 亿）
+    return str(rand_below(250_000_000) + 1_000_000_000)
+
+
+# ---------------------------------------------------------------------------
+# 抽一张卡
+# ---------------------------------------------------------------------------
+
+def draw_one(quick=False):
+    max_attempts = 12 if quick else 16
+    require_interesting_until = 7 if quick else 10
+    last_valid = None
+
+    for attempt in range(max_attempts):
+        uid = random_uid()
+        with CACHE_LOCK:
+            cached = CACHE.get(uid)
+        if cached and cached["expires"] > time.time():
+            card = dict(cached["value"])
+            card.update({"cached": True, "attempts": attempt + 1})
+            return card
+
+        profile = fetch_profile(uid)
+        if not profile:
+            continue
+
+        card_data = profile.get("card") or {}
+        pre_posts = num(profile.get("archive_count"))
+        pre_fans = num(profile.get("follower") or card_data.get("fans"))
+        is_16 = len(uid) >= 16
+        interesting = pre_posts > 0 or pre_fans > 0
+
+        # 前面的尝试只接受“有内容”的账号，避免十连全是空白潜水员
+        if attempt < require_interesting_until and not interesting:
+            continue
+
+        # 0 投稿账号没有可拉取的视频，直接跳过，避免无谓的接口等待
+        if pre_posts <= 0:
+            videos = {
+                "count": 0,
+                "fetched": 0,
+                "exact": True,
+                "pages": 0,
+                "totalViews": 0,
+                "maxViews": 0,
+                "topVideo": None,
+                "topVideos": [],
+            }
+        else:
+            videos = fetch_videos(
+                uid,
+                page_budget=3 if quick else 5,
+                time_budget=2.5 if quick else 4.0,
+            )
+        card = build_card(uid, profile, videos)
+        with CACHE_LOCK:
+            CACHE[uid] = {"value": card, "expires": time.time() + CACHE_TTL}
+        last_valid = card
+
+        if interesting:
+            card.update({"cached": False, "attempts": attempt + 1})
+            return card
+
+    if last_valid:
+        last_valid.update({"cached": False, "attempts": max_attempts})
+        return last_valid
+    raise RuntimeError("连续多次没有抽到有效 UID，请再试一次")
+
+
+# ---------------------------------------------------------------------------
+# HTTP 服务
+# ---------------------------------------------------------------------------
+
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml; charset=utf-8",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "BiliCardGacha/1.0"
+
+    def log_message(self, fmt, *args):
+        # 只保留错误，避免控制台被静态请求刷屏
+        if args and str(args[1] if len(args) > 1 else "").startswith(("4", "5")):
+            super().log_message(fmt, *args)
+
+    def send_json(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Access-Control-Allow-Origin", ALLOW_ORIGIN)
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Vary", "Origin")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_text(self, status, text, content_type="text/plain; charset=utf-8"):
+        body = text.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", ALLOW_ORIGIN)
+        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+
+        if path.startswith("/api/"):
+            try:
+                self.handle_api(path, query)
+            except Exception as exc:
+                self.send_json(500, {"ok": False, "error": str(exc) or "服务器开小差了"})
+            return
+
+        self.serve_static(path)
+
+    def handle_api(self, path, query):
+        if path == "/api/health":
+            self.send_json(200, {"ok": True, "service": "bili-card-gacha", "time": int(time.time() * 1000)})
+            return
+
+        if path == "/api/draw":
+            try:
+                count = int((query.get("count") or ["1"])[0])
+            except ValueError:
+                count = 1
+            count = int(clamp(count, 1, 10))
+            quick = count > 1 or (query.get("quick") or [""])[0] == "1"
+            started = time.time()
+
+            try:
+                with ThreadPoolExecutor(max_workers=3) as executor:
+                    futures = [executor.submit(draw_one, quick) for _ in range(count)]
+                    cards = []
+                    errors = []
+                    for future in futures:
+                        try:
+                            cards.append(future.result())
+                        except Exception as exc:
+                            errors.append(str(exc))
+                if not cards:
+                    raise RuntimeError(errors[0] if errors else "抽卡失败，请稍后重试")
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "cards": cards,
+                        "elapsedMs": int((time.time() - started) * 1000),
+                        "partial": len(cards) < count,
+                        "source": "bilibili-public-api",
+                    },
+                )
+            except Exception as exc:
+                self.send_json(502, {"ok": False, "error": str(exc) or "抽卡失败，请稍后重试"})
+            return
+
+        match = re.fullmatch(r"/api/card/(\d{1,16})", path)
+        if match:
+            uid = match.group(1)
+            profile = fetch_profile(uid)
+            if not profile:
+                self.send_json(404, {"ok": False, "error": "这个 UID 不存在或已注销"})
+                return
+            videos = fetch_videos(uid, page_budget=5, time_budget=5.0)
+            card = build_card(uid, profile, videos)
+            self.send_json(200, {"ok": True, "card": card})
+            return
+
+        self.send_json(404, {"ok": False, "error": "Unknown API"})
+
+    def serve_static(self, path):
+        rel = urllib.parse.unquote(path)
+        if rel == "/":
+            rel = "/index.html"
+        file_path = (BASE_DIR / rel.lstrip("/")).resolve()
+
+        try:
+            file_path.relative_to(BASE_DIR)
+        except ValueError:
+            self.send_json(403, {"ok": False, "error": "Forbidden"})
+            return
+
+        if not file_path.is_file():
+            self.send_json(404, {"ok": False, "error": "Not found"})
+            return
+
+        body = file_path.read_bytes()
+        content_type = MIME.get(file_path.suffix.lower()) or mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def main():
+    print()
+    print(f"  B站用户抽卡机  http://{HOST}:{PORT}")
+    print("  数据来自 B 站公开接口，仅供学习与娱乐。")
+    print()
+    server = Server((HOST, PORT), Handler)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n  再见。")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#07080d" />
+  <meta name="description" content="随机抽取一位 B 站用户，把公开资料做成一张六维雷达图卡片。" />
+  <title>BILI CARD · B站用户抽卡机</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23fb7299'/%3E%3Ctext x='32' y='46' font-size='42' font-family='Arial' font-weight='900' text-anchor='middle' fill='%230b0d14'%3EB%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg" aria-hidden="true">
+    <div class="bg-grid"></div>
+    <div class="aurora aurora-a"></div>
+    <div class="aurora aurora-b"></div>
+    <div class="aurora aurora-c"></div>
+    <div class="stars" id="stars"></div>
+    <div class="bg-noise"></div>
+  </div>
+
+  <header class="topbar">
+    <a class="brand" href="#" id="brandHome" aria-label="回到首页">
+      <span class="brand-mark">B</span>
+      <span class="brand-text">BILI<span>CARD</span><small>用户抽卡机</small></span>
+    </a>
+
+    <nav class="nav" aria-label="主导航">
+      <button type="button" data-open="collection">图鉴 <span id="navCollectionCount">0</span></button>
+      <button type="button" data-open="achievements">成就</button>
+      <button type="button" data-open="odds">概率</button>
+      <button type="button" data-open="about">关于</button>
+    </nav>
+
+    <div class="top-actions">
+      <button type="button" class="icon-btn" id="soundBtn" aria-label="切换音效" title="音效">♪</button>
+      <button type="button" class="top-link" data-open="collection">我的图鉴</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="rail rail-left">
+      <div class="rail-card stat-card">
+        <p class="eyebrow">YOUR JOURNEY</p>
+        <div class="big-number" id="statDraws">0</div>
+        <p class="stat-label">已抽卡</p>
+        <div class="mini-stats">
+          <div><span>收集</span><b id="statUnique">0</b></div>
+          <div><span>最高</span><b id="statBest" class="rarity-text N">—</b></div>
+        </div>
+        <div class="stat-line"><span></span><i id="statLineFill"></i></div>
+        <p class="stat-foot" id="statFoot">下一张卡，会是谁？</p>
+      </div>
+
+      <div class="rail-card quote-card">
+        <span class="quote-mark">“</span>
+        <p id="quoteText">每一个 UID，都是一个人。</p>
+        <span id="quoteSub">在十几亿分之一的坐标里，遇见一个陌生人。</span>
+      </div>
+    </aside>
+
+    <section class="stage" id="stage">
+      <div class="stage-glow" aria-hidden="true"></div>
+
+      <div class="view idle-view" id="idleView">
+        <p class="kicker"><i></i> BILIBILI USER CARD COLLECTION <i></i></p>
+        <h1 class="hero-title">抽一位<br /><em>B站用户</em></h1>
+        <p class="hero-sub">随机 UID · 真实公开数据 · 六维雷达</p>
+
+        <div class="pack-area">
+          <div class="pack-shadow" aria-hidden="true"></div>
+          <button type="button" class="pack" id="pack" aria-label="撕开卡包，抽一张 B 站用户卡">
+            <span class="pack-stack" aria-hidden="true"></span>
+            <span class="pack-tear"><b>撕开</b></span>
+            <span class="pack-shine" aria-hidden="true"></span>
+            <span class="pack-inner">
+              <span class="pack-topline"><i></i> BILIBILI USER CARD <i></i></span>
+              <span class="pack-brand">BILI</span>
+              <span class="pack-sub">USER CARD</span>
+              <span class="pack-vol">VOL. 01 / 2026</span>
+              <span class="pack-seal">随机<br />UID</span>
+              <span class="pack-side">BILIBILI USER CARD SYSTEM · BILIBILI USER CARD SYSTEM</span>
+            </span>
+          </button>
+          <div class="pack-hint"><span></span> 点击撕开卡包</div>
+        </div>
+
+        <div class="draw-actions">
+          <button type="button" class="btn btn-primary" id="drawOne">单抽 <kbd>1</kbd></button>
+          <button type="button" class="btn btn-ghost" id="drawTen">十连 <kbd>10</kbd></button>
+        </div>
+        <p class="stage-note">数据来自 B 站公开接口 · 非官方粉丝项目</p>
+      </div>
+
+      <div class="view opening-view" id="openingView" aria-live="polite">
+        <div class="opening-pack-wrap">
+          <div class="pack is-opening" id="openingPack" aria-hidden="true">
+            <span class="pack-stack"></span>
+            <span class="pack-tear"><b>撕开</b></span>
+            <span class="pack-shine"></span>
+            <span class="pack-inner">
+              <span class="pack-topline"><i></i> BILIBILI USER CARD <i></i></span>
+              <span class="pack-brand">BILI</span>
+              <span class="pack-sub">USER CARD</span>
+              <span class="pack-vol">VOL. 01 / 2026</span>
+              <span class="pack-seal">随机<br />UID</span>
+              <span class="pack-side">BILIBILI USER CARD SYSTEM · BILIBILI USER CARD SYSTEM</span>
+            </span>
+          </div>
+          <div class="opening-ring"></div>
+        </div>
+        <p class="opening-label" id="openingLabel">正在连接 B 站<span class="dots">...</span></p>
+        <div class="progress"><i id="progressBar"></i></div>
+        <p class="opening-sub" id="openingSub">在十几亿个 UID 里，找一个人</p>
+      </div>
+
+      <div class="view reveal-view" id="revealView">
+        <div class="reveal-head">
+          <p class="kicker" id="revealKicker">— · —</p>
+          <h2 id="revealTitle">你抽到了</h2>
+        </div>
+        <div class="card-stage" id="cardStage"></div>
+        <div class="reveal-actions">
+          <button type="button" class="btn btn-primary" id="againBtn">再抽一次</button>
+          <button type="button" class="btn btn-ghost" id="tenAgainBtn">十连</button>
+          <button type="button" class="btn btn-quiet" id="homeBtn">回到卡包</button>
+        </div>
+        <p class="reveal-tip" id="revealTip">点击卡片查看完整档案</p>
+      </div>
+    </section>
+
+    <aside class="rail rail-right">
+      <div class="rail-card">
+        <div class="rail-head">
+          <p class="eyebrow">RECENT PULLS</p>
+          <button type="button" data-open="collection">全部</button>
+        </div>
+        <div class="recent-list" id="recentList">
+          <p class="empty">还没有抽过卡</p>
+        </div>
+      </div>
+
+      <div class="rail-card tip-card">
+        <p class="eyebrow">HOW IT WORKS</p>
+        <p>随机生成 1–16 位 UID，查到了就读取公开资料。粉丝、投稿、关注、获赞、总播放、最高播放，六维越强，战力越高。</p>
+        <span class="tip-tag">公开数据 · 无登录</span>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="footer">
+    <span>© 2026 BILI CARD</span>
+    <span>非官方粉丝项目 · 仅读取公开数据 · 理性抽卡</span>
+  </footer>
+
+  <!-- 详情 -->
+  <div class="modal" id="detailModal" aria-hidden="true">
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel detail-panel" role="dialog" aria-modal="true" aria-label="用户卡详情">
+      <button type="button" class="modal-close" data-close aria-label="关闭">×</button>
+      <div id="detailBody"></div>
+    </div>
+  </div>
+
+  <!-- 图鉴 -->
+  <div class="modal" id="collectionModal" aria-hidden="true">
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel collection-panel" role="dialog" aria-modal="true" aria-label="我的图鉴">
+      <button type="button" class="modal-close" data-close aria-label="关闭">×</button>
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">YOUR COLLECTION</p>
+          <h2>我的图鉴 <span id="collectionCount">0</span></h2>
+        </div>
+        <p id="collectionSub">每一次相遇，都值得被记住。</p>
+      </div>
+      <div class="filter-row" id="filterRow">
+        <button type="button" class="chip active" data-filter="ALL">全部</button>
+        <button type="button" class="chip" data-filter="UR">UR</button>
+        <button type="button" class="chip" data-filter="SSR">SSR</button>
+        <button type="button" class="chip" data-filter="SR">SR</button>
+        <button type="button" class="chip" data-filter="R">R</button>
+        <button type="button" class="chip" data-filter="N">N</button>
+      </div>
+      <div class="collection-grid" id="collectionGrid"></div>
+    </div>
+  </div>
+
+  <!-- 成就 -->
+  <div class="modal" id="achievementsModal" aria-hidden="true">
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel collection-panel" role="dialog" aria-modal="true" aria-label="成就">
+      <button type="button" class="modal-close" data-close aria-label="关闭">×</button>
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">ACHIEVEMENTS</p>
+          <h2>抽卡成就 <span id="achievementCount">0</span></h2>
+        </div>
+        <p>慢慢来，比较快。</p>
+      </div>
+      <div class="achievement-list" id="achievementList"></div>
+    </div>
+  </div>
+
+  <!-- 概率 -->
+  <div class="modal" id="oddsModal" aria-hidden="true">
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel info-panel" role="dialog" aria-modal="true" aria-label="概率说明">
+      <button type="button" class="modal-close" data-close aria-label="关闭">×</button>
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">RARITY & ODDS</p>
+          <h2>稀有度是怎么来的</h2>
+        </div>
+      </div>
+      <p class="info-lead">这里没有固定的抽卡概率表。每次随机生成一个 UID，稀有度只由「六维战力」决定——所以每一次结果，都是真实的偶然。</p>
+      <div class="rarity-rows">
+        <div class="rarity-row rarity-UR"><b>UR</b><span>神话</span><p>战力 ≥ 88。极少数。</p></div>
+        <div class="rarity-row rarity-SSR"><b>SSR</b><span>传说</span><p>战力 ≥ 74。大 UP 主。</p></div>
+        <div class="rarity-row rarity-SR"><b>SR</b><span>超稀有</span><p>战力 ≥ 55。有稳定内容的创作者。</p></div>
+        <div class="rarity-row rarity-R"><b>R</b><span>稀有</span><p>战力 ≥ 34。有迹可循的活跃用户。</p></div>
+        <div class="rarity-row rarity-N"><b>N</b><span>普通</span><p>其余。可能是潜水员，也可能是刚注册的新人。</p></div>
+      </div>
+      <h3 class="info-h3">六维战绩</h3>
+      <div class="dim-list">
+        <div><b>粉丝</b><span>账号被多少人关注</span><em>权重 28%</em></div>
+        <div><b>投稿</b><span>公开视频数量</span><em>权重 10%</em></div>
+        <div><b>关注</b><span>账号关注了多少人</span><em>权重 5%</em></div>
+        <div><b>获赞</b><span>所有作品累计获赞</span><em>权重 24%</em></div>
+        <div><b>总播放</b><span>公开投稿播放量之和</span><em>权重 22%</em></div>
+        <div><b>最高播放</b><span>单条投稿的最高播放</span><em>权重 11%</em></div>
+      </div>
+      <p class="info-note">总播放量在投稿很多时会出现「≈」：服务端只读取前几页，再按尾部均值估算。卡片上会明确标注。数据来自 B 站公开接口，可能随时间变化。</p>
+    </div>
+  </div>
+
+  <!-- 关于 -->
+  <div class="modal" id="aboutModal" aria-hidden="true">
+    <div class="modal-backdrop" data-close></div>
+    <div class="modal-panel info-panel" role="dialog" aria-modal="true" aria-label="关于">
+      <button type="button" class="modal-close" data-close aria-label="关闭">×</button>
+      <div class="modal-head">
+        <div>
+          <p class="eyebrow">ABOUT THIS PROJECT</p>
+          <h2>关于 BILI CARD</h2>
+        </div>
+      </div>
+      <p class="info-lead">一个把「随机 UID」做成抽卡的小玩具。灵感来自 100bcards 的历史人物卡，以及 B 站上每一个真实存在的普通用户。</p>
+      <div class="about-grid">
+        <div><b>数据来源</b><p>B 站公开接口：用户名片、粉丝/关注、投稿、获赞与公开视频播放量。</p></div>
+        <div><b>隐私</b><p>不读取、不保存任何登录 Cookie，只使用公开信息。图鉴保存在你自己的浏览器 localStorage。</p></div>
+        <div><b>关于总播放</b><p>大 UP 主投稿太多时，会读取前几页后估算，卡片上以「≈」标注。</p></div>
+        <div><b>技术</b><p>原生 HTML / CSS / JavaScript，加一个轻量本地 Python 代理解决跨域。没有框架，没有追踪。</p></div>
+      </div>
+      <p class="info-note">本项目与哔哩哔哩官方无关。卡片只用于娱乐与学习，请尊重每一位用户，不要用于骚扰或商业用途。</p>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
