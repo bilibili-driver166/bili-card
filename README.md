@@ -8,6 +8,14 @@
 
 > 非官方粉丝项目，与哔哩哔哩无关。只读取公开信息，不登录、不保存 Cookie。
 
+## 在线部署
+
+- 前端（GitHub Pages）：<https://bilibili-driver166.github.io/bili-card/>
+- 仓库：<https://github.com/bilibili-driver166/bili-card>
+- 后端：`render.yaml` 已就绪，点 [Deploy to Render](https://render.com/deploy?repo=https://github.com/bilibili-driver166/bili-card) 登录 GitHub 后 Apply 即可；把生成的 Render 地址填进 `docs/config.js` 的 `BILI_API_BASE`，Pages 会自动重新发布。
+
+> GitHub Pages 只能托管前端；抽卡时仍需要 Render/Python 后端。前端在后端未连接时会给出提示。
+
 ---
 
 ## 快速开始
