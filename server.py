@@ -14,6 +14,7 @@ B 站用户抽卡机 · 本地服务
 import hashlib
 import http.client
 import json
+import gzip
 import math
 import mimetypes
 import os
@@ -888,10 +889,20 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         body = file_path.read_bytes()
-        content_type = MIME.get(file_path.suffix.lower()) or mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+        suffix = file_path.suffix.lower()
+        content_type = MIME.get(suffix) or mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
+
+        headers = {
+            "Content-Type": content_type,
+            "Cache-Control": "no-cache" if suffix == ".html" else "public, max-age=3600",
+        }
+        if suffix in {".html", ".css", ".js", ".json", ".svg", ".txt"} and "gzip" in self.headers.get("Accept-Encoding", ""):
+            body = gzip.compress(body, compresslevel=6)
+            headers["Content-Encoding"] = "gzip"
+
         self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Cache-Control", "no-cache")
+        for key, value in headers.items():
+            self.send_header(key, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
