@@ -596,34 +596,182 @@ function finishOpening() {
   $('openingLabel').innerHTML = '找到了<span class="dots">.</span>';
 }
 
+function flipCardHTML(card, index) {
+  const rarity = rarityOf(card);
+  return `<div class="flip-card rarity-${rarity}" data-index="${index}" data-uid="${esc(card.uid)}" style="--rarity: var(--${rarity.toLowerCase()}); --i: ${index}" tabindex="0" role="button" aria-pressed="false" aria-label="第 ${index + 1} 张，点击翻开">
+    <div class="flip-inner">
+      <div class="flip-back">
+        <span class="flip-back-top">BILIBILI USER CARD</span>
+        <span class="flip-back-logo">BILI<em>CARD</em></span>
+        <span class="flip-back-mark">✦</span>
+        <span class="flip-back-foot"><span>NO.${String(index + 1).padStart(2, '0')}</span><span>点击翻开</span></span>
+      </div>
+      <div class="flip-front">${cardHTML(card, { compact: true, index })}</div>
+    </div>
+  </div>`;
+}
+
+function revealFlipCard(flip) {
+  if (!flip || flip.classList.contains('is-flipped')) return;
+  flip.classList.add('is-flipped');
+  flip.setAttribute('aria-pressed', 'true');
+
+  const card = state.currentCards.find((item) => String(item.uid) === String(flip.dataset.uid));
+  if (card) {
+    const rank = RARITY[rarityOf(card)].rank;
+    tone(420 + rank * 90, 0.09, 'triangle', 0.02);
+  }
+
+  const stage = $('cardStage');
+  const all = [...stage.querySelectorAll('.flip-card')];
+  const done = all.filter((el) => el.classList.contains('is-flipped')).length;
+
+  if (done < all.length) {
+    $('revealTip').textContent = `点击卡背，一张一张翻开 · ${done} / ${all.length}`;
+    return;
+  }
+
+  const best = bestRarity(state.currentCards);
+  const info = RARITY[best];
+  $('revealKicker').textContent = `${best} · ${info.label}`;
+  $('revealKicker').style.color = info.color;
+  $('revealTitle').textContent = `十连 · ${state.currentCards.length} 位`;
+  $('revealTip').textContent = '全部翻开 · 点击任意卡面查看完整档案';
+  const allBtn = $('revealAllBtn');
+  const toolbar = $('flipToolbar');
+  if (toolbar) toolbar.hidden = true;
+  if (allBtn) {
+    allBtn.hidden = true;
+    allBtn.disabled = false;
+    allBtn.textContent = '全部翻开';
+  }
+  const autoBtn = $('autoFlipBtn');
+  if (autoBtn) autoBtn.hidden = true;
+  stopAutoFlip();
+  sfxReveal(best);
+  toast(`十连全部翻开 · 最高 ${best}`);
+}
+
+function flipAllCards() {
+  stopAutoFlip();
+  const btn = $('revealAllBtn');
+  if (!btn || btn.disabled) return;
+  const pending = [...document.querySelectorAll('#cardStage .flip-card:not(.is-flipped)')];
+  if (!pending.length) {
+    btn.hidden = true;
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = '正在翻开...';
+  pending.forEach((flip, index) => {
+    setTimeout(() => revealFlipCard(flip), index * 110);
+  });
+}
+
+let autoFlipTimer = null;
+let autoFlipRunning = false;
+
+function updateAutoFlipButton() {
+  const btn = $('autoFlipBtn');
+  if (!btn) return;
+  btn.classList.toggle('is-running', autoFlipRunning);
+  btn.setAttribute('aria-pressed', String(autoFlipRunning));
+  btn.textContent = autoFlipRunning ? '暂停自动' : '自动翻开';
+}
+
+function stopAutoFlip() {
+  if (autoFlipTimer) {
+    clearTimeout(autoFlipTimer);
+    autoFlipTimer = null;
+  }
+  autoFlipRunning = false;
+  updateAutoFlipButton();
+}
+
+function startAutoFlip() {
+  const stage = $('cardStage');
+  if (!stage || !stage.querySelector('.flip-card')) return;
+  if (!stage.querySelector('.flip-card:not(.is-flipped)')) return;
+
+  stopAutoFlip();
+  autoFlipRunning = true;
+  updateAutoFlipButton();
+
+  const step = () => {
+    if (!autoFlipRunning) return;
+    const next = stage.querySelector('.flip-card:not(.is-flipped)');
+    if (!next) {
+      stopAutoFlip();
+      return;
+    }
+    revealFlipCard(next);
+    if (autoFlipRunning) autoFlipTimer = setTimeout(step, 720);
+  };
+  step();
+}
+
+function toggleAutoFlip() {
+  if (autoFlipRunning) {
+    stopAutoFlip();
+    return;
+  }
+  startAutoFlip();
+}
+
 function showReveal(cards, requestedCount = cards.length) {
   state.currentCards = cards;
   const best = bestRarity(cards);
   const info = RARITY[best];
   const requested = Math.max(1, Number(requestedCount) || cards.length);
+  const isTen = requested > 1 && cards.length > 1;
+  const allBtn = $('revealAllBtn');
+  const autoBtn = $('autoFlipBtn');
+  const toolbar = $('flipToolbar');
+  stopAutoFlip();
 
-  $('revealKicker').textContent = `${best} · ${info.label}`;
-  $('revealKicker').style.color = info.color;
-  if (requested > 1) {
-    $('revealTitle').textContent =
-      cards.length === requested
-        ? `十连 · ${requested} 位`
-        : `十连 · ${cards.length} / ${requested} 位`;
+  if (toolbar) toolbar.hidden = !isTen;
+
+  if (allBtn) {
+    allBtn.hidden = !isTen;
+    allBtn.disabled = false;
+    allBtn.textContent = '全部翻开';
+  }
+  if (autoBtn) {
+    autoBtn.hidden = !isTen;
+    autoBtn.disabled = false;
+    autoBtn.textContent = '自动翻开';
+    autoBtn.classList.remove('is-running');
+    autoBtn.setAttribute('aria-pressed', 'false');
+  }
+
+  if (isTen) {
+    $('revealKicker').textContent = '— · 等待翻开';
+    $('revealKicker').style.color = 'var(--muted-2)';
+    $('revealTitle').textContent = `十连 · ${cards.length} 张待翻`;
   } else {
-    $('revealTitle').textContent = '你抽到了';
+    $('revealKicker').textContent = `${best} · ${info.label}`;
+    $('revealKicker').style.color = info.color;
+    $('revealTitle').textContent = requested > 1 ? `十连 · ${cards.length} / ${requested} 位` : '你抽到了';
   }
 
   const stage = $('cardStage');
   if (cards.length === 1) {
     stage.className = 'card-stage single';
     stage.innerHTML = cardHTML(cards[0], { index: 0 });
+    stage.dataset.revealed = '1';
     $('revealTip').textContent =
       requested > 1
         ? `十连只找到了 ${cards.length} 位，已保留这张卡`
         : '点击卡片查看完整档案';
+  } else if (isTen) {
+    stage.className = 'card-stage ten-grid flip-grid';
+    stage.innerHTML = cards.map((card, index) => flipCardHTML(card, index)).join('');
+    stage.dataset.revealed = '0';
+    $('revealTip').textContent = `点击卡背，一张一张翻开 · 0 / ${cards.length}`;
   } else {
     stage.className = 'card-stage ten-grid';
     stage.innerHTML = cards.map((card, index) => cardHTML(card, { compact: true, index })).join('');
+    stage.dataset.revealed = String(cards.length);
     $('revealTip').textContent =
       requested > cards.length
         ? `十连只找到了 ${cards.length} 位，已保留已抽到的卡`
@@ -927,6 +1075,8 @@ function bindEvents() {
   $('againBtn').addEventListener('click', () => draw(1));
   $('tenAgainBtn').addEventListener('click', () => draw(10));
   $('homeBtn').addEventListener('click', showIdle);
+  $('revealAllBtn').addEventListener('click', flipAllCards);
+  $('autoFlipBtn').addEventListener('click', toggleAutoFlip);
   $('brandHome').addEventListener('click', (event) => {
     event.preventDefault();
     closeModals();
@@ -955,7 +1105,15 @@ function bindEvents() {
   });
 
   $('cardStage').addEventListener('click', (event) => {
-    const cardEl = event.target.closest('.card');
+    const flip = event.target.closest('.flip-card');
+    if (flip && !flip.classList.contains('is-flipped')) {
+      event.preventDefault();
+      revealFlipCard(flip);
+      return;
+    }
+
+    let cardEl = event.target.closest('.card');
+    if (!cardEl && flip && flip.classList.contains('is-flipped')) cardEl = flip;
     if (!cardEl) return;
     const uid = cardEl.dataset.uid;
     const card = state.currentCards.find((item) => String(item.uid) === String(uid));
@@ -964,7 +1122,15 @@ function bindEvents() {
 
   $('cardStage').addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
-    const cardEl = event.target.closest('.card');
+    const flip = event.target.closest('.flip-card');
+    if (flip && !flip.classList.contains('is-flipped')) {
+      event.preventDefault();
+      revealFlipCard(flip);
+      return;
+    }
+
+    let cardEl = event.target.closest('.card');
+    if (!cardEl && flip && flip.classList.contains('is-flipped')) cardEl = flip;
     if (!cardEl) return;
     event.preventDefault();
     const uid = cardEl.dataset.uid;
