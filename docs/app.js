@@ -579,11 +579,18 @@ async function draw(count = 1) {
       );
     }
 
+    const pagesWithoutBackend =
+      !API_BASE && /\.github\.io$/i.test(location.hostname);
+
     let data;
     try {
       data = await response.json();
     } catch {
-      throw new Error(`服务返回异常（HTTP ${response.status}）`);
+      throw new Error(
+        pagesWithoutBackend
+          ? '前端已经上线，但后端还没连接：请在 config.js 里填入 Render 后端地址'
+          : `服务返回异常（HTTP ${response.status}）`
+      );
     }
 
     if (!response.ok || !data.ok || !Array.isArray(data.cards) || !data.cards.length) {
