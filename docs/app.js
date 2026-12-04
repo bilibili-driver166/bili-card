@@ -630,29 +630,48 @@ function revealFlipCard(flip) {
   const done = all.filter((el) => el.classList.contains('is-flipped')).length;
 
   if (done < all.length) {
-    $('revealTip').textContent = `点击卡背，一张一张翻开 · ${done} / ${all.length}`;
+    $('revealTip').textContent = `点击卡背，一张一张翻开 · ${done} / ${all.length} · 空格跳过`;
     return;
   }
 
+  finishFlipReveal();
+}
+
+function finishFlipReveal() {
   const best = bestRarity(state.currentCards);
   const info = RARITY[best];
   $('revealKicker').textContent = `${best} · ${info.label}`;
   $('revealKicker').style.color = info.color;
   $('revealTitle').textContent = `十连 · ${state.currentCards.length} 位`;
   $('revealTip').textContent = '全部翻开 · 点击任意卡面查看完整档案';
-  const allBtn = $('revealAllBtn');
+
   const toolbar = $('flipToolbar');
   if (toolbar) toolbar.hidden = true;
-  if (allBtn) {
-    allBtn.hidden = true;
-    allBtn.disabled = false;
-    allBtn.textContent = '全部翻开';
+  for (const id of ['revealAllBtn', 'autoFlipBtn', 'skipFlipBtn']) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.hidden = true;
+    btn.disabled = false;
+    if (id === 'revealAllBtn') btn.textContent = '全部翻开';
   }
-  const autoBtn = $('autoFlipBtn');
-  if (autoBtn) autoBtn.hidden = true;
   stopAutoFlip();
   sfxReveal(best);
   toast(`十连全部翻开 · 最高 ${best}`);
+}
+
+function skipFlipAnimation() {
+  const stage = $('cardStage');
+  if (!stage) return;
+  const cards = [...stage.querySelectorAll('.flip-card')];
+  if (!cards.length || cards.every((card) => card.classList.contains('is-flipped'))) return;
+
+  stopAutoFlip();
+  stage.classList.add('no-flip-animation');
+  cards.forEach((card) => {
+    card.classList.add('is-flipped');
+    card.setAttribute('aria-pressed', 'true');
+  });
+  finishFlipReveal();
 }
 
 function flipAllCards() {
@@ -769,6 +788,7 @@ function showReveal(cards, requestedCount = cards.length) {
   const isTen = requested > 1 && cards.length > 1;
   const allBtn = $('revealAllBtn');
   const autoBtn = $('autoFlipBtn');
+  const skipBtn = $('skipFlipBtn');
   const toolbar = $('flipToolbar');
   stopAutoFlip();
 
@@ -785,6 +805,11 @@ function showReveal(cards, requestedCount = cards.length) {
     autoBtn.textContent = '自动翻开';
     autoBtn.classList.remove('is-running');
     autoBtn.setAttribute('aria-pressed', 'false');
+  }
+  if (skipBtn) {
+    skipBtn.hidden = !isTen;
+    skipBtn.disabled = false;
+    skipBtn.textContent = '跳过动画';
   }
 
   if (isTen) {
@@ -810,7 +835,7 @@ function showReveal(cards, requestedCount = cards.length) {
     stage.className = 'card-stage ten-grid flip-grid';
     stage.innerHTML = cards.map((card, index) => flipCardHTML(card, index)).join('');
     stage.dataset.revealed = '0';
-    $('revealTip').textContent = `点击卡背，一张一张翻开 · 0 / ${cards.length}`;
+    $('revealTip').textContent = `点击卡背，一张一张翻开 · 0 / ${cards.length} · 空格跳过`;
   } else {
     stage.className = 'card-stage ten-grid';
     stage.innerHTML = cards.map((card, index) => cardHTML(card, { compact: true, index })).join('');
@@ -1127,6 +1152,7 @@ function bindEvents() {
   $('homeBtn').addEventListener('click', showIdle);
   $('revealAllBtn').addEventListener('click', flipAllCards);
   $('autoFlipBtn').addEventListener('click', toggleAutoFlip);
+  $('skipFlipBtn').addEventListener('click', skipFlipAnimation);
   $('autoFlipToggle').addEventListener('change', (event) => {
     state.autoFlip = Boolean(event.target.checked);
     saveState();
@@ -1232,6 +1258,14 @@ function bindEvents() {
     if (document.body.classList.contains('modal-open')) return;
     const tag = document.activeElement && document.activeElement.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if ((event.code === 'Space' || event.key === ' ') && !event.repeat) {
+      const stage = $('cardStage');
+      if ($('revealView').classList.contains('active') && stage && stage.querySelector('.flip-card:not(.is-flipped)')) {
+        event.preventDefault();
+        skipFlipAnimation();
+        return;
+      }
+    }
     if (event.key === '1') draw(1);
     if (event.key === '0') draw(10);
   });

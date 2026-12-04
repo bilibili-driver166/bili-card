@@ -1802,3 +1802,9 @@ a { color: inherit; }
 @media (max-width: 520px) {
   .auto-setting-hint { display: none; }
 }
+
+.card-stage.no-flip-animation .flip-card,
+.card-stage.no-flip-animation .flip-inner {
+  animation: none;
+  transition: none;
+}
