@@ -66,6 +66,7 @@ const state = {
   },
   filter: 'ALL',
   sound: true,
+  autoFlip: false,
   currentCards: [],
 };
 
@@ -370,6 +371,7 @@ function loadState() {
     state.stats.rarityCounts = counts;
     state.stats.best = bestRarity(state.collection);
     if (typeof raw.sound === 'boolean') state.sound = raw.sound;
+    if (typeof raw.autoFlip === 'boolean') state.autoFlip = raw.autoFlip;
     saveState();
   } catch {
     // 存档坏了就从零开始，不阻塞页面
@@ -383,6 +385,7 @@ function saveState() {
       stats: state.stats,
       player: state.player,
       sound: state.sound,
+      autoFlip: state.autoFlip,
     }));
   } catch {
     // 浏览器禁用 localStorage 时静默失败
@@ -669,17 +672,33 @@ function flipAllCards() {
 }
 
 let autoFlipTimer = null;
+let autoStartTimer = null;
 let autoFlipRunning = false;
+
+function renderAutoFlipToggle() {
+  const toggle = $('autoFlipToggle');
+  if (toggle) toggle.checked = Boolean(state.autoFlip);
+}
 
 function updateAutoFlipButton() {
   const btn = $('autoFlipBtn');
   if (!btn) return;
+  const revealActive = $('revealView').classList.contains('active');
+  const toolbarVisible = $('flipToolbar') && !$('flipToolbar').hidden;
+  const allBtn = $('revealAllBtn');
+  const tenCards = document.querySelectorAll('#cardStage .flip-card').length > 1;
+  const visible = autoFlipRunning || (state.autoFlip && revealActive && toolbarVisible && tenCards && allBtn && !allBtn.hidden);
+  btn.hidden = !visible;
   btn.classList.toggle('is-running', autoFlipRunning);
   btn.setAttribute('aria-pressed', String(autoFlipRunning));
-  btn.textContent = autoFlipRunning ? '暂停自动' : '自动翻开';
+  btn.textContent = autoFlipRunning ? '暂停自动' : '继续自动';
 }
 
 function stopAutoFlip() {
+  if (autoStartTimer) {
+    clearTimeout(autoStartTimer);
+    autoStartTimer = null;
+  }
   if (autoFlipTimer) {
     clearTimeout(autoFlipTimer);
     autoFlipTimer = null;
@@ -715,7 +734,31 @@ function toggleAutoFlip() {
     stopAutoFlip();
     return;
   }
+  if (!state.autoFlip) return;
   startAutoFlip();
+}
+
+function syncAutoFlip() {
+  renderAutoFlipToggle();
+
+  const active = $('revealView').classList.contains('active');
+  const cards = document.querySelectorAll('#cardStage .flip-card');
+  if (!active || cards.length < 2) return;
+  if (!document.querySelector('#cardStage .flip-card:not(.is-flipped)')) return;
+
+  const toolbar = $('flipToolbar');
+  const autoBtn = $('autoFlipBtn');
+  if (toolbar) toolbar.hidden = false;
+
+  if (state.autoFlip) {
+    if (autoBtn) autoBtn.hidden = false;
+    if (!autoFlipRunning && document.querySelector('#cardStage .flip-card:not(.is-flipped)')) {
+      startAutoFlip();
+    }
+  } else {
+    stopAutoFlip();
+    if (autoBtn) autoBtn.hidden = true;
+  }
 }
 
 function showReveal(cards, requestedCount = cards.length) {
@@ -737,7 +780,7 @@ function showReveal(cards, requestedCount = cards.length) {
     allBtn.textContent = '全部翻开';
   }
   if (autoBtn) {
-    autoBtn.hidden = !isTen;
+    autoBtn.hidden = !isTen || !state.autoFlip;
     autoBtn.disabled = false;
     autoBtn.textContent = '自动翻开';
     autoBtn.classList.remove('is-running');
@@ -779,6 +822,13 @@ function showReveal(cards, requestedCount = cards.length) {
   }
 
   setView('reveal');
+
+  if (isTen && state.autoFlip) {
+    autoStartTimer = setTimeout(() => {
+      autoStartTimer = null;
+      if (state.autoFlip && $('revealView').classList.contains('active')) startAutoFlip();
+    }, 700);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1077,6 +1127,11 @@ function bindEvents() {
   $('homeBtn').addEventListener('click', showIdle);
   $('revealAllBtn').addEventListener('click', flipAllCards);
   $('autoFlipBtn').addEventListener('click', toggleAutoFlip);
+  $('autoFlipToggle').addEventListener('change', (event) => {
+    state.autoFlip = Boolean(event.target.checked);
+    saveState();
+    syncAutoFlip();
+  });
   $('brandHome').addEventListener('click', (event) => {
     event.preventDefault();
     closeModals();
@@ -1217,6 +1272,7 @@ function init() {
   updateStatsUI();
   renderRecent();
   updateSoundButton();
+  renderAutoFlipToggle();
   bindEvents();
 
   if (state.collection.length) {
