@@ -222,6 +222,85 @@ def pick_fallback(count, used):
 PITY_LIMIT = 100
 PITY_RARITIES = ("SSR", "UR")
 
+PACK_DEFS = {
+    "standard": {
+        "name": "标准卡包",
+        "desc": "全站随机，实时抓取",
+        "dailyLimit": 0,
+    },
+    "newbie": {
+        "name": "萌新卡包",
+        "desc": "粉丝 < 1000、投稿 ≤ 5 的普通用户",
+        "dailyLimit": 0,
+    },
+    "famous": {
+        "name": "知名 UP 主卡包",
+        "desc": "粉丝 ≥ 10 万且有投稿",
+        "dailyLimit": 3,
+    },
+    "legend": {
+        "name": "传说卡包",
+        "desc": "只出 SSR / UR",
+        "dailyLimit": 1,
+    },
+}
+PACK_ORDER = ("standard", "newbie", "famous", "legend")
+
+
+def card_matches_pack(pack, card):
+    if not isinstance(card, dict):
+        return False
+    if pack == "newbie":
+        return num(card.get("fans")) < 1000 and num(card.get("posts")) <= 5
+    if pack == "famous":
+        return num(card.get("fans")) >= 100000 and num(card.get("posts")) > 0
+    if pack == "legend":
+        return card.get("rarity") in PITY_RARITIES
+    return True
+
+
+def pick_pack_cards(pack, count, used=None):
+    """从缓存/池子里按卡包条件取卡；特殊卡包不实时抓 B 站，保证条件命中。"""
+    used = set(used or ())
+    pool = []
+    with CACHE_LOCK:
+        for item in CACHE.values():
+            card = item.get("value")
+            if isinstance(card, dict):
+                pool.append(card)
+    with POOL_LOCK:
+        pool.extend(POOL)
+
+    candidates = [card for card in pool if card_matches_pack(pack, card)]
+    random.shuffle(candidates)
+    picked = []
+    for card in candidates:
+        uid = str(card.get("uid") or "")
+        if not uid or uid in used:
+            continue
+        used.add(uid)
+        copy = dict(card)
+        copy["cached"] = False
+        copy["fromPool"] = True
+        copy["pack"] = pack
+        copy["pulledAt"] = int(time.time() * 1000)
+        picked.append(copy)
+        if len(picked) >= count:
+            break
+
+    if len(picked) < count and candidates:
+        # 卡包池较小时允许重复，保证十连不会缺位
+        while len(picked) < count:
+            card = random.choice(candidates)
+            copy = dict(card)
+            copy["cached"] = False
+            copy["fromPool"] = True
+            copy["pack"] = pack
+            copy["pulledAt"] = int(time.time() * 1000)
+            picked.append(copy)
+
+    return picked
+
 
 def pick_pity_card(used):
     """从缓存/池子里取一张 SSR 或 UR，作为 100 抽保底。"""
@@ -891,9 +970,17 @@ class Handler(BaseHTTPRequestHandler):
             started = time.time()
 
             try:
+                pack = (query.get("pack") or ["standard"])[0]
+                if pack not in PACK_DEFS:
+                    pack = "standard"
+                pack_meta = PACK_DEFS[pack]
+
                 # 全局串行：避免两个浏览器/两次点击同时并发打 B 站
                 with DRAW_LOCK:
-                    cards, errors = draw_batch(count)
+                    if pack == "standard":
+                        cards, errors = draw_batch(count)
+                    else:
+                        cards, errors = pick_pack_cards(pack, count), []
                     cards, pity_after = apply_pity(cards, pity)
 
                 if not cards:
@@ -908,12 +995,15 @@ class Handler(BaseHTTPRequestHandler):
                         "elapsedMs": int((time.time() - started) * 1000),
                         "partial": len(cards) < count,
                         "requested": count,
+                        "pack": pack,
+                        "packName": pack_meta["name"],
+                        "dailyLimit": pack_meta["dailyLimit"],
                         "cachedCount": sum(1 for c in cards if c.get("cached")),
                         "poolCount": sum(1 for c in cards if c.get("fromPool")),
                         "pityAfter": pity_after,
                         "pityCount": sum(1 for c in cards if c.get("pity")),
                         "errors": errors[:3],
-                        "source": "bilibili-public-api+cache+pool",
+                        "source": "pack:" + pack if pack != "standard" else "bilibili-public-api+cache+pool",
                     },
                 )
             except Exception as exc:

@@ -27,6 +27,30 @@ const STAT_LABELS = {
 
 const STAT_KEYS = ['fans', 'posts', 'following', 'likes', 'views', 'max'];
 
+const PACKS = {
+  standard: {
+    name: '标准卡包',
+    desc: '全站随机，实时抓取',
+    limit: 0,
+  },
+  newbie: {
+    name: '萌新卡包',
+    desc: '粉丝 < 1000、投稿 ≤ 5',
+    limit: 0,
+  },
+  famous: {
+    name: '知名 UP 主卡包',
+    desc: '粉丝 ≥ 10 万且有投稿',
+    limit: 3,
+  },
+  legend: {
+    name: '传说卡包',
+    desc: '只出 SSR / UR',
+    limit: 1,
+  },
+};
+const PACK_IDS = Object.keys(PACKS);
+
 const ACHIEVEMENTS = [
   { id: 'first', icon: '✦', name: '第一次相遇', desc: '完成第一次抽卡', test: (s) => s.draws >= 1, progress: (s) => `${Math.min(s.draws, 1)}/1` },
   { id: 'ten', icon: '✧', name: '十连的勇气', desc: '完成一次十连', test: (s) => s.tenPulls >= 1, progress: (s) => `${Math.min(s.tenPulls, 1)}/1` },
@@ -68,6 +92,8 @@ const state = {
   filter: 'ALL',
   sound: true,
   autoFlip: false,
+  pack: 'standard',
+  packUsage: { date: '', counts: {} },
   currentCards: [],
 };
 
@@ -179,6 +205,76 @@ function renderPlayer() {
     : '每张卡按稀有度给经验';
 }
 
+function todayKey() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
+function normalizePackUsage(raw) {
+  const key = todayKey();
+  if (!raw || raw.date !== key || !raw.counts || typeof raw.counts !== 'object') {
+    return { date: key, counts: {} };
+  }
+  return { date: key, counts: { ...raw.counts } };
+}
+
+function packLimit(packId) {
+  return (PACKS[packId] && PACKS[packId].limit) || 0;
+}
+
+function packRemaining(packId) {
+  const limit = packLimit(packId);
+  if (!limit) return Infinity;
+  const usage = normalizePackUsage(state.packUsage);
+  state.packUsage = usage;
+  return Math.max(0, limit - (Number(usage.counts[packId]) || 0));
+}
+
+function bumpPackUsage(packId, count) {
+  const limit = packLimit(packId);
+  if (!limit) return;
+  const usage = normalizePackUsage(state.packUsage);
+  usage.counts[packId] = (Number(usage.counts[packId]) || 0) + count;
+  state.packUsage = usage;
+  saveState();
+}
+
+function renderPacks() {
+  if (state.packUsage.date !== todayKey()) state.packUsage = normalizePackUsage(state.packUsage);
+  for (const btn of document.querySelectorAll('.pack-option')) {
+    const packId = btn.dataset.pack;
+    if (!PACKS[packId]) continue;
+    const left = packRemaining(packId);
+    const limited = packLimit(packId) > 0;
+    btn.classList.toggle('is-active', packId === state.pack);
+    btn.classList.toggle('is-empty', limited && left <= 0);
+    btn.setAttribute('aria-selected', String(packId === state.pack));
+    const badge = btn.querySelector('em');
+    if (badge) badge.textContent = limited ? (left > 0 ? `剩 ${left}` : '已用完') : '无限';
+  }
+
+  const one = $('drawOne');
+  const ten = $('drawTen');
+  if (one) {
+    const left = packRemaining(state.pack);
+    one.disabled = packLimit(state.pack) > 0 && left <= 0;
+    one.title = one.disabled ? '这个卡包今天的次数用完了' : '';
+  }
+  if (ten) {
+    const left = packRemaining(state.pack);
+    ten.disabled = packLimit(state.pack) > 0 && left < 10;
+    ten.title = ten.disabled ? '这个卡包每日次数不足 10 次，只能单抽' : '';
+  }
+}
+
+function selectPack(packId) {
+  if (!PACKS[packId] || state.busy) return;
+  state.pack = packId;
+  saveState();
+  renderPacks();
+  tone(520, 0.06, 'sine', 0.015);
+}
+
 function bestRarity(cards) {
   return cards.reduce((best, card) => {
     const rarity = rarityOf(card);
@@ -277,7 +373,7 @@ function cardHTML(card, options = {}) {
   const face = safeFace(card.face);
   const name = esc(card.name || `UID ${card.uid}`);
   const sign = card.sign ? esc(card.sign) : '这个人很神秘，什么都没写。';
-  const source = card.pity ? 'SSR保底' : card.fromPool ? '保底池' : card.cached ? '缓存' : '';
+  const source = card.pity ? 'SSR/UR保底' : card.pack && PACKS[card.pack] ? `${PACKS[card.pack].name}` : card.fromPool ? '保底池' : card.cached ? '缓存' : '';
   const scores = card.scores || {};
   const metrics = [
     ['粉丝', fmt(card.fans)],
@@ -379,6 +475,8 @@ function loadState() {
     state.stats.best = bestRarity(state.collection);
     if (typeof raw.sound === 'boolean') state.sound = raw.sound;
     if (typeof raw.autoFlip === 'boolean') state.autoFlip = raw.autoFlip;
+    if (PACKS[raw.pack]) state.pack = raw.pack;
+    state.packUsage = normalizePackUsage(raw.packUsage);
     saveState();
   } catch {
     // 存档坏了就从零开始，不阻塞页面
@@ -393,6 +491,8 @@ function saveState() {
       player: state.player,
       sound: state.sound,
       autoFlip: state.autoFlip,
+      pack: state.pack,
+      packUsage: state.packUsage,
     }));
   } catch {
     // 浏览器禁用 localStorage 时静默失败
@@ -431,6 +531,7 @@ function updateStatsUI() {
     ? `每一次相遇，都值得被记住。最高稀有度：${best || '—'}`
     : '每一次相遇，都值得被记住。';
   renderPlayer();
+  renderPacks();
 }
 
 function renderRecent() {
@@ -869,6 +970,17 @@ function showReveal(cards, requestedCount = cards.length) {
 
 async function draw(count = 1) {
   if (state.busy) return;
+
+  const packId = PACKS[state.pack] ? state.pack : 'standard';
+  const limit = packLimit(packId);
+  const remaining = packRemaining(packId);
+  if (limit && count > remaining) {
+    toast(remaining > 0
+      ? `${PACKS[packId].name}今天只剩 ${remaining} 抽，先单抽吧`
+      : `${PACKS[packId].name}今天的次数用完了，明天再来`);
+    return;
+  }
+
   state.busy = true;
   closeModals();
   showOpening(count);
@@ -879,7 +991,7 @@ async function draw(count = 1) {
   try {
     let response;
     try {
-      response = await fetch(`${API_BASE}/api/draw?count=${count}&pity=${state.player.pity || 0}`, { cache: 'no-store' });
+      response = await fetch(`${API_BASE}/api/draw?count=${count}&pity=${state.player.pity || 0}&pack=${encodeURIComponent(packId)}`, { cache: 'no-store' });
     } catch {
       throw new Error(
         API_BASE
@@ -915,6 +1027,8 @@ async function draw(count = 1) {
     if (typeof data.pityAfter === 'number') {
       state.player.pity = Math.max(0, Math.min(99, data.pityAfter));
     }
+    bumpPackUsage(packId, data.cards.length);
+    renderPacks();
     try {
       recordDraws(data.cards);
     } catch (error) {
@@ -927,7 +1041,12 @@ async function draw(count = 1) {
       const missing = Math.max(0, count - data.cards.length);
       toast(`十连只成功 ${data.cards.length}/${count} 位（缺 ${missing} 位），已保留抽到的卡`);
     } else if (data.pityCount) {
-      toast('SSR 保底触发：这一抽至少是 SSR');
+      toast('SSR/UR 保底触发：这一抽至少是 SSR 或 UR');
+    } else if (data.pack && data.pack !== 'standard') {
+      const left = packRemaining(data.pack);
+      if (packLimit(data.pack)) {
+        setTimeout(() => toast(`${data.packName || PACKS[data.pack].name} · 今日还剩 ${left} 抽`), 1100);
+      }
     } else if (data.poolCount || data.cachedCount) {
       const bits = [];
       if (data.cachedCount) bits.push(`${data.cachedCount} 张来自缓存`);
@@ -959,8 +1078,8 @@ function openDetail(card) {
     card.vip ? (card.vipLabel || '大会员') : '',
     card.official || '',
     card.nameplate ? `铭牌：${card.nameplate}` : '',
-    card.pity ? 'SSR 保底' : '',
-    card.fromPool ? '来自保底池' : (card.cached ? '来自缓存' : ''),
+    card.pity ? 'SSR/UR 保底' : '',
+    card.pack && PACKS[card.pack] ? `来自${PACKS[card.pack].name}` : (card.fromPool ? '来自保底池' : (card.cached ? '来自缓存' : '')),
   ].filter(Boolean);
 
   const statBars = STAT_KEYS.map((key) => {
@@ -1160,6 +1279,13 @@ function bindEvents() {
   $('pack').addEventListener('click', () => draw(1));
   $('drawOne').addEventListener('click', () => draw(1));
   $('drawTen').addEventListener('click', () => draw(10));
+  const packSelector = $('packSelector');
+  if (packSelector) {
+    packSelector.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-pack]');
+      if (btn) selectPack(btn.dataset.pack);
+    });
+  }
   $('againBtn').addEventListener('click', () => draw(1));
   $('tenAgainBtn').addEventListener('click', () => draw(10));
   $('homeBtn').addEventListener('click', showIdle);

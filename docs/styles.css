@@ -492,7 +492,39 @@ a { color: inherit; }
   filter: drop-shadow(0 0 30px rgba(251, 114, 153, 0.28));
 }
 
-.hero-sub { margin: 0 0 28px; color: var(--muted); font-size: 11px; letter-spacing: 2.2px; }
+.hero-sub { margin: 0 0 14px; color: var(--muted); font-size: 11px; letter-spacing: 2.2px; }
+
+.pack-selector {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 7px;
+  width: min(560px, 100%);
+  margin: 0 auto 8px;
+}
+.pack-option {
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(16, 18, 27, 0.62);
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s, background 0.2s, transform 0.2s;
+}
+.pack-option:hover { transform: translateY(-1px); border-color: rgba(251, 114, 153, 0.3); }
+.pack-option.is-active {
+  border-color: rgba(251, 114, 153, 0.62);
+  background: linear-gradient(135deg, rgba(251, 114, 153, 0.12), rgba(94, 234, 212, 0.04));
+  box-shadow: 0 0 18px rgba(251, 114, 153, 0.07);
+}
+.pack-option.is-empty { opacity: 0.5; }
+.pack-option-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 3px; }
+.pack-option b { color: var(--text); font-size: 11px; font-weight: 600; letter-spacing: 0.4px; white-space: nowrap; }
+.pack-option em { color: var(--muted-2); font-size: 9px; font-style: normal; white-space: nowrap; }
+.pack-option.is-active em { color: var(--pink); }
+.pack-option small { display: block; overflow: hidden; color: var(--muted-2); font-size: 9px; line-height: 1.3; white-space: nowrap; text-overflow: ellipsis; }
+
 
 .pack-area { position: relative; display: flex; flex-direction: column; align-items: center; margin-top: 2px; }
 
@@ -1462,7 +1494,9 @@ a { color: inherit; }
   .rail-left { display: none; }
   .stage { min-height: 700px; }
   .hero-title { font-size: clamp(54px, 15vw, 82px); }
-  .hero-sub { font-size: 9px; letter-spacing: 1.4px; }
+  .hero-sub { font-size: 9px; letter-spacing: 1.4px; margin-bottom: 10px; }
+  .pack-selector { grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .pack-option { padding: 7px 8px; }
   .pack { width: 232px; height: 338px; }
   .pack-brand { font-size: 64px; }
   .pack-hint { margin-top: 18px; }
@@ -1826,3 +1860,10 @@ a { color: inherit; }
   font-weight: 500;
 }
 .pity-row b.is-near { color: var(--pink); }
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}

@@ -63,7 +63,7 @@
             <span id="playerPoints">0 点</span>
           </div>
           <p class="player-note" id="playerLevelNote">每张卡按稀有度给经验</p>
-          <div class="pity-row"><span>SSR 保底</span><b id="playerPity">0 / 100</b></div>
+          <div class="pity-row"><span>SSR/UR 保底</span><b id="playerPity">0 / 100</b></div>
         </div>
       </div>
 
@@ -81,6 +81,25 @@
         <p class="kicker"><i></i> BILIBILI USER CARD COLLECTION <i></i></p>
         <h1 class="hero-title">抽一位<br /><em>B站用户</em></h1>
         <p class="hero-sub">随机 UID · 真实公开数据 · 六维雷达</p>
+
+        <div class="pack-selector" id="packSelector" role="tablist" aria-label="选择卡包">
+          <button type="button" class="pack-option is-active" data-pack="standard" role="tab" aria-selected="true">
+            <span class="pack-option-top"><b>标准</b><em>无限</em></span>
+            <small>全站随机</small>
+          </button>
+          <button type="button" class="pack-option" data-pack="newbie" role="tab" aria-selected="false">
+            <span class="pack-option-top"><b>萌新</b><em>无限</em></span>
+            <small>粉丝 &lt; 1000</small>
+          </button>
+          <button type="button" class="pack-option" data-pack="famous" role="tab" aria-selected="false">
+            <span class="pack-option-top"><b>知名 UP</b><em>每日 3</em></span>
+            <small>粉丝 ≥ 10 万</small>
+          </button>
+          <button type="button" class="pack-option" data-pack="legend" role="tab" aria-selected="false">
+            <span class="pack-option-top"><b>传说</b><em>每日 1</em></span>
+            <small>只出 SSR / UR</small>
+          </button>
+        </div>
 
         <div class="pack-area">
           <div class="pack-shadow" aria-hidden="true"></div>
