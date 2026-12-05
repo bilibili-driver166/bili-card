@@ -49,7 +49,7 @@ def main():
             })
         else:
             try:
-                videos = server.fetch_videos(uid, page_budget=30, time_budget=25.0)
+                videos = server.fetch_videos(uid, str(card.get("name") or ""), page_budget=30, time_budget=25.0)
                 card.update({
                     "views": int(videos.get("totalViews") or 0),
                     "maxViews": int(videos.get("maxViews") or 0),

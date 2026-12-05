@@ -1221,8 +1221,11 @@ async function draw(count = 1) {
 /* 详情                                                               */
 /* ------------------------------------------------------------------ */
 
+let detailUid = null;
+
 function openDetail(card) {
   if (!card) return;
+  detailUid = String(card.uid);
   const rarity = rarityOf(card);
   const scores = card.scores || {};
   const videos = Array.isArray(card.topVideos) ? card.topVideos.slice(0, 3) : [];
@@ -1612,6 +1615,60 @@ function init() {
   }
 
   showIdle();
+  setTimeout(autoRefreshStaleCards, 1600);
 }
 
 document.addEventListener('DOMContentLoaded', init);
+async function autoRefreshStaleCards() {
+  if (state.busy) return;
+  const key = 'biliCardStatsRefreshAt';
+  const last = Number(localStorage.getItem(key) || 0);
+  if (Date.now() - last < 6 * 60 * 60 * 1000) return;
+
+  const stale = [...state.collection]
+    .filter((card) => card && card.uid && (card.viewsEstimated || Number(card.views) > 50_000_000))
+    .sort((a, b) => Number(b.views || 0) - Number(a.views || 0))
+    .slice(0, 5);
+
+  localStorage.setItem(key, String(Date.now()));
+  if (!stale.length) return;
+  if (!API_BASE && !location.hostname) return;
+
+  let updated = 0;
+  for (const old of stale) {
+    try {
+      const res = await fetch(`${API_BASE}/api/card/${encodeURIComponent(old.uid)}`, { cache: 'no-store' });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (!data || !data.card) continue;
+      const fresh = data.card;
+      if (Number(fresh.views) === Number(old.views) && Number(fresh.maxViews) === Number(old.maxViews)) continue;
+
+      state.collection = state.collection.map((card) =>
+        String(card.uid) === String(fresh.uid) ? fresh : card
+      );
+      if (Array.isArray(state.recent)) {
+        state.recent = state.recent.map((card) =>
+          String(card.uid) === String(fresh.uid) ? fresh : card
+        );
+      }
+      state.currentCards = state.currentCards.map((card) =>
+        String(card.uid) === String(fresh.uid) ? fresh : card
+      );
+      saveState();
+      updateStatsUI();
+      renderCollection();
+      renderRecent();
+      if (detailUid === String(fresh.uid) && $('detailModal').classList.contains('open')) {
+        openDetail(fresh);
+      }
+      updated += 1;
+    } catch {
+      // 后端不可用时保持旧数据，不阻塞页面
+    }
+  }
+
+  if (updated) toast(`已自动校准 ${updated} 张旧卡的数据`);
+}
+
+

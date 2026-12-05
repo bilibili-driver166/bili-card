@@ -530,7 +530,7 @@ def fetch_profile(uid):
         return None
 
 
-def fetch_videos(uid, page_budget=5, time_budget=5.0):
+def fetch_videos(uid, owner_name="", page_budget=5, time_budget=5.0):
     started = time.time()
     aid = ""
     count = 0
@@ -578,6 +578,20 @@ def fetch_videos(uid, page_budget=5, time_budget=5.0):
         seen.add(key)
         unique.append(item)
     items = unique
+
+    # 合作投稿会出现在多个 UP 的空间里，但 B 站个人页的总播放只算
+    # 自己作为第一作者的稿件。app 接口里合作稿 author 形如
+    # "江肥肠 等联合创作"，用作者名过滤掉别人的合作稿。
+    owned = []
+    for item in items:
+        author = str(item.get("author") or "")
+        if "等联合创作" in author:
+            first = author.split("等联合创作")[0].strip()
+            if owner_name and first != owner_name:
+                continue
+        owned.append(item)
+    if owned:
+        items = owned
 
     plays = [num(item.get("play")) for item in items]
     total = sum(plays)
@@ -812,6 +826,7 @@ def draw_one(quick=False, exclude=None):
         else:
             videos = fetch_videos(
                 uid,
+                (profile.card or {}).get("name", ""),
                 page_budget=2 if quick else 4,
                 time_budget=1.5 if quick else 3.0,
             )
@@ -1015,7 +1030,7 @@ class Handler(BaseHTTPRequestHandler):
             if not profile:
                 self.send_json(404, {"ok": False, "error": "这个 UID 不存在或已注销"})
                 return
-            videos = fetch_videos(uid, page_budget=30, time_budget=25.0)
+            videos = fetch_videos(uid, (profile.get("card") or {}).get("name", ""), page_budget=30, time_budget=25.0)
             card = build_card(uid, profile, videos)
             self.send_json(200, {"ok": True, "card": card})
             return

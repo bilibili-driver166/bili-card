@@ -261,7 +261,7 @@ def fetch_card(uid, page_budget=30, time_budget=25.0):
         return None
     # 0 投稿的号不需要再请求视频列表，否则 2000 个池子会被慢请求拖死。
     if bili.num(profile.get("archive_count")) > 0:
-        videos = bili.fetch_videos(uid, page_budget=page_budget, time_budget=time_budget)
+        videos = bili.fetch_videos(uid, (profile.get("card") or {}).get("name", ""), page_budget=page_budget, time_budget=time_budget)
     else:
         videos = {
             "count": 0, "fetched": 0, "exact": True, "pages": 0,
