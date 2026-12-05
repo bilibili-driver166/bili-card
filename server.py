@@ -583,11 +583,9 @@ def fetch_videos(uid, page_budget=5, time_budget=5.0):
     total = sum(plays)
     maximum = max(plays) if plays else 0
 
-    if not exact and count > len(items) and items:
-        tail = plays[-20:]
-        avg_tail = sum(tail) / max(1, len(tail))
-        # 按播放排序时，越往后越低；用 0.55 的折减系数估剩余部分
-        total = round(total + (count - len(items)) * avg_tail * 0.55)
+    # 未读全时只显示已读稿件的实际总和，不再用尾部均值外推：
+    # 20 条样本外推会把总播放放大到几千万甚至上亿，和 B 站主页差距很大。
+    # 需要精确值时由 refresh_pool_stats.py 逐条爬完。
     total = max(total, maximum)
 
     def clean(item):
@@ -1017,7 +1015,7 @@ class Handler(BaseHTTPRequestHandler):
             if not profile:
                 self.send_json(404, {"ok": False, "error": "这个 UID 不存在或已注销"})
                 return
-            videos = fetch_videos(uid, page_budget=5, time_budget=5.0)
+            videos = fetch_videos(uid, page_budget=30, time_budget=25.0)
             card = build_card(uid, profile, videos)
             self.send_json(200, {"ok": True, "card": card})
             return

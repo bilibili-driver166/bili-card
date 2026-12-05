@@ -255,7 +255,7 @@ def random_seed_uids(count):
     return seeds[:count]
 
 
-def fetch_card(uid, page_budget=1, time_budget=1.0):
+def fetch_card(uid, page_budget=30, time_budget=25.0):
     profile = bili.fetch_profile(uid)
     if not profile:
         return None

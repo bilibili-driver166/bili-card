@@ -6,3 +6,5 @@ pool-build.log
 shot-*.png
 card-cache.json
 .venv/
+
+pool-stats.log

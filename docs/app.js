@@ -40,13 +40,19 @@ const PACKS = {
   },
   famous: {
     name: '知名 UP 主卡包',
-    desc: '粉丝 ≥ 10 万且有投稿',
-    limit: 3,
+    desc: '粉丝 ≥ 10 万 · 1 次/小时',
+    limit: 1,
+    unlockLevel: 3,
+    unlockAchievements: ['ten', 'collect10'],
+    unlockText: 'Lv.3 / 十人图鉴',
   },
   legend: {
     name: '传说卡包',
-    desc: '只出 SSR / UR',
+    desc: '只出 SSR / UR · 1 次/小时',
     limit: 1,
+    unlockLevel: 5,
+    unlockAchievements: ['ssr', 'ur'],
+    unlockText: 'Lv.5 / 金色传说',
   },
 };
 const PACK_IDS = Object.keys(PACKS);
@@ -93,7 +99,9 @@ const state = {
   sound: true,
   autoFlip: false,
   pack: 'standard',
-  packUsage: { date: '', counts: {} },
+  packUsage: { hour: '', counts: {} },
+  packTickets: { famous: 0, legend: 0 },
+  packHour: { key: '', grants: {} },
   currentCards: [],
 };
 
@@ -184,6 +192,41 @@ function addPlayerProgress(cards) {
   return { gained, levelUps };
 }
 
+function addPackTicket(packId, count = 1) {
+  state.packTickets = normalizePackTickets(state.packTickets);
+  state.packTickets[packId] = (Number(state.packTickets[packId]) || 0) + count;
+}
+
+function rollLevelPackTickets(levelUps) {
+  const messages = [];
+  for (let i = 0; i < levelUps; i++) {
+    if (state.player.level >= 3 && Math.random() < 0.4) {
+      addPackTicket('famous');
+      messages.push('知名 UP 券 +1');
+    }
+    if (state.player.level >= 5 && Math.random() < 0.15) {
+      addPackTicket('legend');
+      messages.push('传说券 +1');
+    }
+  }
+  return messages;
+}
+
+function rollAchievementPackTickets(newly) {
+  const messages = [];
+  for (const item of newly) {
+    if (['ten', 'collect10', 'collect30'].includes(item.id) && Math.random() < 0.6) {
+      addPackTicket('famous');
+      messages.push('知名 UP 券 +1');
+    }
+    if (['ssr', 'ur'].includes(item.id) && Math.random() < 0.35) {
+      addPackTicket('legend');
+      messages.push('传说券 +1');
+    }
+  }
+  return messages;
+}
+
 function renderPlayer() {
   const player = state.player;
   const need = playerNeed(player.level);
@@ -205,70 +248,157 @@ function renderPlayer() {
     : '每张卡按稀有度给经验';
 }
 
-function todayKey() {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+function hourKey(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}T${String(date.getHours()).padStart(2, '0')}`;
 }
 
 function normalizePackUsage(raw) {
-  const key = todayKey();
-  if (!raw || raw.date !== key || !raw.counts || typeof raw.counts !== 'object') {
-    return { date: key, counts: {} };
+  const key = hourKey();
+  if (!raw || raw.hour !== key || !raw.counts || typeof raw.counts !== 'object') {
+    return { hour: key, counts: {} };
   }
-  return { date: key, counts: { ...raw.counts } };
+  return { hour: key, counts: { ...raw.counts } };
+}
+
+function normalizePackTickets(raw) {
+  return {
+    famous: Math.max(0, Math.floor(Number(raw && raw.famous) || 0)),
+    legend: Math.max(0, Math.floor(Number(raw && raw.legend) || 0)),
+  };
+}
+
+function normalizePackHour(raw) {
+  if (!raw || raw.key !== hourKey() || !raw.grants || typeof raw.grants !== 'object') {
+    return { key: hourKey(), grants: {} };
+  }
+  return { key: raw.key, grants: { ...raw.grants } };
 }
 
 function packLimit(packId) {
   return (PACKS[packId] && PACKS[packId].limit) || 0;
 }
 
+function isPackUnlocked(packId) {
+  const pack = PACKS[packId];
+  if (!pack) return false;
+  if (!pack.unlockLevel && !(pack.unlockAchievements || []).length) return true;
+  if (state.player.level >= (pack.unlockLevel || 999)) return true;
+  const achievements = state.stats.achievements || [];
+  return (pack.unlockAchievements || []).some((id) => achievements.includes(id));
+}
+
+function packUnlockText(packId) {
+  return (PACKS[packId] && PACKS[packId].unlockText) || '未解锁';
+}
+
+function packTickets(packId) {
+  state.packTickets = normalizePackTickets(state.packTickets);
+  return Number(state.packTickets[packId]) || 0;
+}
+
 function packRemaining(packId) {
   const limit = packLimit(packId);
   if (!limit) return Infinity;
-  const usage = normalizePackUsage(state.packUsage);
-  state.packUsage = usage;
-  return Math.max(0, limit - (Number(usage.counts[packId]) || 0));
+  state.packUsage = normalizePackUsage(state.packUsage);
+  return Math.max(0, limit - (Number(state.packUsage.counts[packId]) || 0));
 }
 
 function bumpPackUsage(packId, count) {
   const limit = packLimit(packId);
   if (!limit) return;
-  const usage = normalizePackUsage(state.packUsage);
-  usage.counts[packId] = (Number(usage.counts[packId]) || 0) + count;
-  state.packUsage = usage;
+  state.packUsage = normalizePackUsage(state.packUsage);
+  state.packUsage.counts[packId] = (Number(state.packUsage.counts[packId]) || 0) + count;
   saveState();
 }
 
+function refreshHourlyPacks() {
+  const key = hourKey();
+  if (state.packHour && state.packHour.key === key) return;
+
+  state.packHour = { key, grants: {} };
+  state.packUsage = { hour: key, counts: {} };
+  state.packTickets = normalizePackTickets(state.packTickets);
+
+  const gained = [];
+  if (Math.random() < 0.32) {
+    state.packTickets.famous += 1;
+    gained.push('知名 UP 券 +1');
+  }
+  if (Math.random() < 0.1) {
+    state.packTickets.legend += 1;
+    gained.push('传说券 +1');
+  }
+
+  saveState();
+  if (gained.length) {
+    setTimeout(() => toast(`本小时卡包补给：${gained.join(' / ')}`), 1200);
+  }
+}
+
+function packRefreshWait() {
+  return `${60 - new Date().getMinutes()} 分钟`;
+}
+
+function renderPackRefresh() {
+  const el = $('packRefreshNote');
+  if (!el) return;
+  const now = new Date();
+  const mins = 60 - now.getMinutes();
+  const ticketTotal = packTickets('famous') + packTickets('legend');
+  el.textContent = ticketTotal > 0
+    ? `本小时免费次数 · ${mins} 分钟后刷新 · 另有 ${ticketTotal} 张券`
+    : `本小时免费次数 · ${mins} 分钟后刷新`;
+}
+
 function renderPacks() {
-  if (state.packUsage.date !== todayKey()) state.packUsage = normalizePackUsage(state.packUsage);
+  refreshHourlyPacks();
   for (const btn of document.querySelectorAll('.pack-option')) {
     const packId = btn.dataset.pack;
     if (!PACKS[packId]) continue;
+    const pack = PACKS[packId];
+    const unlocked = isPackUnlocked(packId);
     const left = packRemaining(packId);
+    const tickets = packTickets(packId);
     const limited = packLimit(packId) > 0;
     btn.classList.toggle('is-active', packId === state.pack);
-    btn.classList.toggle('is-empty', limited && left <= 0);
+    btn.classList.toggle('is-empty', unlocked && limited && left <= 0 && tickets <= 0);
+    btn.classList.toggle('is-locked', !unlocked);
     btn.setAttribute('aria-selected', String(packId === state.pack));
+    btn.setAttribute('aria-disabled', String(!unlocked));
     const badge = btn.querySelector('em');
-    if (badge) badge.textContent = limited ? (left > 0 ? `剩 ${left}` : '已用完') : '无限';
+    const small = btn.querySelector('small');
+    if (small) small.textContent = unlocked ? pack.desc : pack.unlockText;
+    if (badge) {
+      if (!unlocked) badge.textContent = packId === 'famous' ? 'Lv.3 锁' : 'Lv.5 锁';
+      else if (tickets > 0) badge.textContent = `券 ${tickets}`;
+      else if (limited) badge.textContent = left > 0 ? `剩 ${left}` : '已用完';
+      else badge.textContent = '无限';
+    }
   }
 
   const one = $('drawOne');
   const ten = $('drawTen');
   if (one) {
+    const unlocked = isPackUnlocked(state.pack);
     const left = packRemaining(state.pack);
-    one.disabled = packLimit(state.pack) > 0 && left <= 0;
-    one.title = one.disabled ? '这个卡包今天的次数用完了' : '';
+    one.disabled = !unlocked || (packLimit(state.pack) > 0 && left <= 0 && packTickets(state.pack) <= 0);
+    one.title = !unlocked ? `解锁条件：${packUnlockText(state.pack)}` : (one.disabled ? '这个卡包本小时次数用完了' : '');
   }
   if (ten) {
+    const unlocked = isPackUnlocked(state.pack);
     const left = packRemaining(state.pack);
-    ten.disabled = packLimit(state.pack) > 0 && left < 10;
-    ten.title = ten.disabled ? '这个卡包每日次数不足 10 次，只能单抽' : '';
+    ten.disabled = !unlocked || (packLimit(state.pack) > 0 && left < 10);
+    ten.title = !unlocked ? `解锁条件：${packUnlockText(state.pack)}` : (ten.disabled ? '这个卡包每小时次数不足 10 次，只能单抽' : '');
   }
+  renderPackRefresh();
 }
 
 function selectPack(packId) {
   if (!PACKS[packId] || state.busy) return;
+  if (!isPackUnlocked(packId)) {
+    toast(`${PACKS[packId].name} 未解锁：${packUnlockText(packId)}`);
+    return;
+  }
   state.pack = packId;
   saveState();
   renderPacks();
@@ -477,6 +607,8 @@ function loadState() {
     if (typeof raw.autoFlip === 'boolean') state.autoFlip = raw.autoFlip;
     if (PACKS[raw.pack]) state.pack = raw.pack;
     state.packUsage = normalizePackUsage(raw.packUsage);
+    if (raw.packTickets) state.packTickets = normalizePackTickets(raw.packTickets);
+    if (raw.packHour) state.packHour = normalizePackHour(raw.packHour);
     saveState();
   } catch {
     // 存档坏了就从零开始，不阻塞页面
@@ -493,6 +625,8 @@ function saveState() {
       autoFlip: state.autoFlip,
       pack: state.pack,
       packUsage: state.packUsage,
+      packTickets: state.packTickets,
+      packHour: state.packHour,
     }));
   } catch {
     // 浏览器禁用 localStorage 时静默失败
@@ -653,6 +787,10 @@ function recordDraws(cards) {
   state.stats.best = bestRarity(state.collection);
   const progress = addPlayerProgress(cards);
   const newly = checkAchievements();
+  const packRewards = [
+    ...rollLevelPackTickets(progress.levelUps),
+    ...rollAchievementPackTickets(newly),
+  ];
   saveState();
   updateStatsUI();
   renderRecent();
@@ -660,6 +798,7 @@ function recordDraws(cards) {
   const messages = [];
   if (newly.length) messages.push(`成就解锁：${newly.map((item) => item.name).join(' / ')}`);
   if (progress.levelUps) messages.push(`玩家等级提升至 Lv.${state.player.level}（+${progress.gained} 点）`);
+  if (packRewards.length) messages.push(packRewards.join(' / '));
   if (messages.length) {
     setTimeout(() => toast(messages.join(' · ')), 1100);
   }
@@ -972,12 +1111,22 @@ async function draw(count = 1) {
   if (state.busy) return;
 
   const packId = PACKS[state.pack] ? state.pack : 'standard';
+  if (!isPackUnlocked(packId)) {
+    toast(`${PACKS[packId].name} 未解锁：${packUnlockText(packId)}`);
+    return;
+  }
+
+  refreshHourlyPacks();
   const limit = packLimit(packId);
   const remaining = packRemaining(packId);
-  if (limit && count > remaining) {
-    toast(remaining > 0
-      ? `${PACKS[packId].name}今天只剩 ${remaining} 抽，先单抽吧`
-      : `${PACKS[packId].name}今天的次数用完了，明天再来`);
+  const tickets = packTickets(packId);
+  const usingTicket = limit > 0 && remaining <= 0 && tickets > 0;
+
+  if (limit && count > remaining + tickets) {
+    const left = remaining + tickets;
+    toast(left > 0
+      ? `${PACKS[packId].name}只剩 ${left} 抽，先单抽吧`
+      : `${PACKS[packId].name}本小时次数用完了，${packRefreshWait()}后再来`);
     return;
   }
 
@@ -1027,7 +1176,13 @@ async function draw(count = 1) {
     if (typeof data.pityAfter === 'number') {
       state.player.pity = Math.max(0, Math.min(99, data.pityAfter));
     }
-    bumpPackUsage(packId, data.cards.length);
+    if (usingTicket) {
+      state.packTickets = normalizePackTickets(state.packTickets);
+      state.packTickets[packId] = Math.max(0, (Number(state.packTickets[packId]) || 0) - 1);
+      saveState();
+    } else {
+      bumpPackUsage(packId, data.cards.length);
+    }
     renderPacks();
     try {
       recordDraws(data.cards);
@@ -1045,7 +1200,8 @@ async function draw(count = 1) {
     } else if (data.pack && data.pack !== 'standard') {
       const left = packRemaining(data.pack);
       if (packLimit(data.pack)) {
-        setTimeout(() => toast(`${data.packName || PACKS[data.pack].name} · 今日还剩 ${left} 抽`), 1100);
+        const suffix = usingTicket ? '（用了 1 张券）' : `（本小时还剩 ${left} 抽）`;
+        setTimeout(() => toast(`${data.packName || PACKS[data.pack].name}${suffix}`), 1100);
       }
     } else if (data.poolCount || data.cachedCount) {
       const bits = [];

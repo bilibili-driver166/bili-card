@@ -503,6 +503,7 @@ a { color: inherit; }
 }
 .pack-option {
   min-width: 0;
+  overflow: hidden;
   padding: 8px 9px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -521,9 +522,9 @@ a { color: inherit; }
 .pack-option.is-empty { opacity: 0.5; }
 .pack-option-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 3px; }
 .pack-option b { color: var(--text); font-size: 11px; font-weight: 600; letter-spacing: 0.4px; white-space: nowrap; }
-.pack-option em { color: var(--muted-2); font-size: 9px; font-style: normal; white-space: nowrap; }
+.pack-option em { max-width: 66px; overflow: hidden; color: var(--muted-2); font-size: 9px; font-style: normal; white-space: nowrap; text-overflow: ellipsis; }
 .pack-option.is-active em { color: var(--pink); }
-.pack-option small { display: block; overflow: hidden; color: var(--muted-2); font-size: 9px; line-height: 1.3; white-space: nowrap; text-overflow: ellipsis; }
+.pack-option small { display: block; width: 100%; max-width: 100%; overflow: hidden; color: var(--muted-2); font-size: 9px; line-height: 1.3; white-space: nowrap; text-overflow: ellipsis; }
 
 
 .pack-area { position: relative; display: flex; flex-direction: column; align-items: center; margin-top: 2px; }
@@ -1866,4 +1867,18 @@ a { color: inherit; }
   cursor: not-allowed;
   transform: none;
   box-shadow: none;
+}
+
+.pack-option.is-locked {
+  opacity: 0.52;
+  border-style: dashed;
+  cursor: not-allowed;
+}
+.pack-option.is-locked em { color: var(--muted-2); }
+.pack-refresh {
+  margin: 0 auto 8px;
+  color: var(--muted-2);
+  font-size: 9px;
+  letter-spacing: 0.3px;
+  text-align: center;
 }
